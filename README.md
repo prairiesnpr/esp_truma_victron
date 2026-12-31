@@ -148,6 +148,10 @@ The `fairy-lights` branch adds control of iDeal LED Bluetooth string lights (on/
 - Switching between `master` and `fairy-lights` changes the Shelly channel ids. Re-enable and regroup them under Shelly Devices.
 - The web UI has no password.
 
+## Disclaimer
+
+This was a heavily vibecoded project, it's tested and works on my setup, your results may vary.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
