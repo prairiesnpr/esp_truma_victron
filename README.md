@@ -13,6 +13,24 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 - Web UI, diagnostics page and OTA updates
 - Storage sleep while the CP Plus is off
 
+## Screenshots
+
+<img src="docs/images/gx-truma-heat-power.png" width="720" alt="GX Switch pane showing the Truma Heat and Truma Power cards">
+
+*GX Switch pane: fan, room setpoint, vent and energy source.*
+
+<img src="docs/images/gx-truma-water.png" width="720" alt="GX Switch pane showing the Truma Water card with Boost, Eco and Hot">
+
+*GX Switch pane: water heating modes Boost, Eco and Hot.*
+
+<img src="docs/images/gx-truma-status.png" width="720" alt="GX Switch pane showing the Truma Status card">
+
+*GX Switch pane: heater status and error indicators.*
+
+<img src="docs/images/gx-truma-temperatures.png" width="720" alt="GX temperature levels showing the Truma Room and Truma Water sensors">
+
+*GX temperature levels: **Truma Room** and **Truma Water**.*
+
 ## Parts
 
 | Part | Notes |
