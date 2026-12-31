@@ -15,6 +15,9 @@
 #include "app_config.h"
 #include "event_log.h"
 #include "truma_lin.h"
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+#include "idealled_ble.h"
+#endif
 
 static const char *TAG = "sleep";
 
@@ -96,6 +99,9 @@ static bool app_pending_verify(void)
 
 static void enter_deep_sleep(void)
 {
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    idealled_ble_save(true);
+#endif
 
     int rx_level = gpio_get_level((gpio_num_t)CONFIG_TRUMA_LIN_RX_GPIO);
     s_rx_wake_armed = (rx_level == 1);

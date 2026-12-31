@@ -2,7 +2,7 @@
  * Shelly Gen2+ RPC + WebSocket + mDNS Emulator for Victron Venus OS dbus-shelly
  *
  * Compatible with both:
- *   - Venus OS v3.87 (dbus-shelly 2.19): switch:0..N + light:0
+ *   - Venus OS v3.87 (dbus-shelly 2.19): switch:0..N + light:0 + rgb:0
  *   - Venus OS v3.90 beta (dbus-shelly 2.22+): adds temperature:100 & temperature:101
  *     via Shelly.GetComponents with non-overlapping component IDs.
  */
@@ -11,6 +11,9 @@
 #include "app_config.h"
 #include "net_mgr.h"
 #include "event_log.h"
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+#include "idealled_ble.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,29 +42,36 @@ static const char *TAG = "shelly_rpc";
 #define SHELLY_COMPONENTS_PAGE 10
 #define SHELLY_NAME_LEN    32
 
-#define SHELLY_NUM_SWITCH  5
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+#define SHELLY_NUM_SWITCH  7
 /* Venus OS 3.87 dbus-shelly probes switch-kind components (Switch, Light, RGBW, RGB, CCT)
  * by id and treats every id as one channel shared by those types. light:0 collided with
- * switch:0 (Truma Heat failed to start). Give the light an id past the last switch so
- * each gets its own channel. */
-#define SHELLY_LIGHT_ID    5
-#define SHELLY_LIGHT_KEY   "5"
-/* Extra switches continue after light:5 so ids stay contiguous (dbus-shelly stops
- * probing at the first id that answers nothing). */
-#define SHELLY_EXTRA_FIRST 6
-#define SHELLY_EXTRA_LAST  17
-#define SW_BOOST      6
-#define SW_MIX1       7
-#define SW_MIX2       8
-#define SW_EL1        9
-#define SW_EL2        10
-#define SW_VENT       11
-#define SW_ERROR      12
-#define SW_HEATING    13
-#define SW_AT_TEMP    14
-#define SW_IDLE       15
-#define SW_ON_GAS     16
-#define SW_ON_ELEC    17
+ * switch:0 (Truma Heat failed to start) and rgb:0 was never reached. Give them ids past
+ * the last switch so each gets its own channel. */
+#define SHELLY_RGB_ID      7
+#define SHELLY_LIGHT_ID    8
+#define SHELLY_LIGHT_KEY   "8"
+/* Extra switches continue after light:8 so ids stay contiguous (dbus-shelly stops
+ * probing at the first id that answers nothing) and 0..8 keep their channels. */
+#define SHELLY_EXTRA_FIRST 9
+#define SHELLY_EXTRA_LAST  20
+#define SW_BOOST      9
+#define SW_MIX1       10
+#define SW_MIX2       11
+#define SW_EL1        12
+#define SW_EL2        13
+#define SW_VENT       14
+#define SW_ERROR      15
+#define SW_HEATING    16
+#define SW_AT_TEMP    17
+#define SW_IDLE       18
+#define SW_ON_GAS     19
+#define SW_ON_ELEC    20
+#else
+#define SHELLY_NUM_SWITCH  5
+#define SHELLY_LIGHT_ID    0
+#define SHELLY_LIGHT_KEY   "0"
+#endif
 
 #define RPC_ERR_NOT_FOUND  404
 #define RPC_ERR_BAD_REQ    -103
@@ -81,7 +91,12 @@ static char s_sw_names[SHELLY_NUM_SWITCH][SHELLY_NAME_LEN] = {
     "Truma Water Hot",
     "Truma Fan High",
     "Truma Gas",
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    "Fairy Lights Christmas",
+    "Fairy Lights",
+#endif
 };
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
 static char s_extra_names[SHELLY_EXTRA_LAST - SHELLY_EXTRA_FIRST + 1][SHELLY_NAME_LEN] = {
     "Truma Water Boost",
     "Truma Mix 900W",
@@ -96,23 +111,35 @@ static char s_extra_names[SHELLY_EXTRA_LAST - SHELLY_EXTRA_FIRST + 1][SHELLY_NAM
     "Truma On Gas",
     "Truma On Electric",
 };
+#endif
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
 #define SHELLY_SWITCH_SCAN_MAX (SHELLY_EXTRA_LAST + 1)
+#else
+#define SHELLY_SWITCH_SCAN_MAX SHELLY_NUM_SWITCH
+#endif
 
 static bool switch_id_valid(int id)
 {
     if (id >= 0 && id < SHELLY_NUM_SWITCH) return true;
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
     if (id >= SHELLY_EXTRA_FIRST && id <= SHELLY_EXTRA_LAST) return true;
+#endif
     return false;
 }
 
 static char *switch_name_slot(int id)
 {
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
     if (id >= SHELLY_EXTRA_FIRST && id <= SHELLY_EXTRA_LAST) return s_extra_names[id - SHELLY_EXTRA_FIRST];
+#endif
     return s_sw_names[id];
 }
 
 static char s_light_name[SHELLY_NAME_LEN] = "Truma Room Setpoint";
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+static char s_rgb_name[SHELLY_NAME_LEN] = "Fairy Lights Color";
+#endif
 static char s_temp_names[2][SHELLY_NAME_LEN] = {
     "Truma Room",
     "Truma Water",
@@ -157,6 +184,17 @@ static bool switch_state_from_all(int id, const truma_state_t *st)
         case 2: return st->target_temp_water_c == TRUMA_WATER_HOT;
         case 3: return st->heating_mode == TRUMA_FAN_HIGH;
         case 4: return st->energy_mix == TRUMA_MIX_GAS;
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+        case 5: {
+            idealled_state_t led;
+            idealled_ble_get_state(&led);
+            return led.power_on && led.christmas_mode;
+        }
+        case 6: {
+            idealled_state_t led;
+            idealled_ble_get_state(&led);
+            return led.power_on;
+        }
         case SW_BOOST: return st->target_temp_water_c == TRUMA_WATER_BOOST;
         case SW_MIX1:  return st->energy_mix == TRUMA_MIX_MIX && st->el_power_level_w < 1350;
         case SW_MIX2:  return st->energy_mix == TRUMA_MIX_MIX && st->el_power_level_w >= 1350;
@@ -178,6 +216,7 @@ static bool switch_state_from_all(int id, const truma_state_t *st)
         case SW_ON_ELEC:
             return st->operating_status >= 4 &&
                    (st->energy_mix == TRUMA_MIX_ELECTRICITY || st->energy_mix == TRUMA_MIX_MIX);
+#endif
         default: return false;
     }
 }
@@ -256,6 +295,38 @@ static cJSON *light_config_json(void)
     return o;
 }
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+static cJSON *rgb_status_json(void)
+{
+    idealled_state_t led;
+    idealled_ble_get_state(&led);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "id", SHELLY_RGB_ID);
+    cJSON_AddStringToObject(o, "source", "init");
+    cJSON_AddBoolToObject(o, "output", led.power_on);
+    cJSON_AddNumberToObject(o, "brightness", led.brightness_pct);
+    cJSON *rgb = cJSON_CreateArray();
+    cJSON_AddItemToArray(rgb, cJSON_CreateNumber(led.r));
+    cJSON_AddItemToArray(rgb, cJSON_CreateNumber(led.g));
+    cJSON_AddItemToArray(rgb, cJSON_CreateNumber(led.b));
+    cJSON_AddItemToObject(o, "rgb", rgb);
+    return o;
+}
+
+static cJSON *rgb_config_json(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "id", SHELLY_RGB_ID);
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    cJSON_AddStringToObject(o, "name", s_rgb_name);
+    xSemaphoreGive(s_mtx);
+    cJSON_AddStringToObject(o, "in_mode", "dim");
+    cJSON_AddStringToObject(o, "initial_state", "off");
+    cJSON_AddBoolToObject(o, "auto_on", false);
+    cJSON_AddBoolToObject(o, "auto_off", false);
+    return o;
+}
+#endif
 
 static cJSON *temp_status_json(int id, const truma_state_t *st)
 {
@@ -326,6 +397,9 @@ static cJSON *full_status_json(const truma_state_t *st)
         cJSON_AddItemToObject(o, key, switch_status_json(i, st));
     }
     cJSON_AddItemToObject(o, "light:" SHELLY_LIGHT_KEY, light_status_json(st));
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    cJSON_AddItemToObject(o, "rgb:7", rgb_status_json());
+#endif
     cJSON_AddItemToObject(o, "temperature:100", temp_status_json(100, st));
     cJSON_AddItemToObject(o, "temperature:101", temp_status_json(101, st));
     return o;
@@ -342,6 +416,9 @@ static cJSON *full_config_json(void)
         cJSON_AddItemToObject(o, key, switch_config_json(i));
     }
     cJSON_AddItemToObject(o, "light:" SHELLY_LIGHT_KEY, light_config_json());
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    cJSON_AddItemToObject(o, "rgb:7", rgb_config_json());
+#endif
     cJSON_AddItemToObject(o, "temperature:100", temp_config_json(100));
     cJSON_AddItemToObject(o, "temperature:101", temp_config_json(101));
     return o;
@@ -439,6 +516,14 @@ static void apply_switch_set(int id, bool on)
             /* Energy options are mutually exclusive; turning the active one off keeps it. */
             if (on) truma_lin_set_energy(TRUMA_MIX_GAS, 0);
             break;
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+        case 5:
+            idealled_ble_set_christmas_mode(on);
+            break;
+        case 6:
+            /* Power: on resumes the last mode (Christmas or solid). */
+            idealled_ble_set_power(on);
+            break;
         case SW_BOOST:
             set_water_switch(on, TRUMA_WATER_BOOST);
             break;
@@ -452,6 +537,7 @@ static void apply_switch_set(int id, bool on)
             break;
         }
         /* SW_ERROR .. SW_ON_ELEC are read-only indicators. */
+#endif
         default:
             break;
     }
@@ -583,6 +669,9 @@ static cJSON *dispatch_rpc(const char *method, const cJSON *params, const cJSON 
             "Sys.GetStatus", "Sys.GetConfig",
             "Switch.GetStatus", "Switch.GetConfig", "Switch.SetConfig", "Switch.Set",
             "Light.GetStatus", "Light.GetConfig", "Light.SetConfig", "Light.Set",
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+            "RGB.GetStatus", "RGB.GetConfig", "RGB.SetConfig", "RGB.Set",
+#endif
             "Temperature.GetStatus", "Temperature.GetConfig", "Temperature.SetConfig",
         };
         cJSON *res = cJSON_CreateObject();
@@ -662,6 +751,60 @@ static cJSON *dispatch_rpc(const char *method, const cJSON *params, const cJSON 
         return rpc_result(id, cJSON_CreateObject());
     }
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    if (!strcasecmp(method, "RGB.GetStatus")) {
+        if (cid != SHELLY_RGB_ID) return rpc_error(id, RPC_ERR_NOT_FOUND, "No such RGB");
+        return rpc_result(id, rgb_status_json());
+    }
+    if (!strcasecmp(method, "RGB.GetConfig")) {
+        if (cid != SHELLY_RGB_ID) return rpc_error(id, RPC_ERR_NOT_FOUND, "No such RGB");
+        return rpc_result(id, rgb_config_json());
+    }
+    if (!strcasecmp(method, "RGB.SetConfig")) {
+        if (cid != SHELLY_RGB_ID) return rpc_error(id, RPC_ERR_NOT_FOUND, "No such RGB");
+        const cJSON *cfg = params ? cJSON_GetObjectItemCaseSensitive(params, "config") : NULL;
+        const cJSON *nm = cfg ? cJSON_GetObjectItemCaseSensitive(cfg, "name") : NULL;
+        if (cJSON_IsString(nm) && nm->valuestring[0]) {
+            xSemaphoreTake(s_mtx, portMAX_DELAY);
+            strlcpy(s_rgb_name, nm->valuestring, SHELLY_NAME_LEN);
+            xSemaphoreGive(s_mtx);
+        }
+        cJSON *res = cJSON_CreateObject();
+        cJSON_AddBoolToObject(res, "restart_required", false);
+        return rpc_result(id, res);
+    }
+    if (!strcasecmp(method, "RGB.Set")) {
+        if (cid != SHELLY_RGB_ID) return rpc_error(id, RPC_ERR_NOT_FOUND, "No such RGB");
+        idealled_state_t led;
+        idealled_ble_get_state(&led);
+
+        const cJSON *j_on  = params ? cJSON_GetObjectItemCaseSensitive(params, "on") : NULL;
+        const cJSON *j_br  = params ? cJSON_GetObjectItemCaseSensitive(params, "brightness") : NULL;
+        const cJSON *j_rgb = params ? cJSON_GetObjectItemCaseSensitive(params, "rgb") : NULL;
+
+        if (cJSON_IsBool(j_on) && !cJSON_IsTrue(j_on)) {
+            idealled_ble_set_power(false);
+            return rpc_result(id, cJSON_CreateObject());
+        }
+
+        uint8_t br = cJSON_IsNumber(j_br) ? (uint8_t)j_br->valueint : led.brightness_pct;
+        if (cJSON_IsArray(j_rgb) && cJSON_GetArraySize(j_rgb) == 3) {
+            uint8_t r = (uint8_t)cJSON_GetArrayItem(j_rgb, 0)->valueint;
+            uint8_t g = (uint8_t)cJSON_GetArrayItem(j_rgb, 1)->valueint;
+            uint8_t b = (uint8_t)cJSON_GetArrayItem(j_rgb, 2)->valueint;
+            idealled_ble_set_rgb(r, g, b, br);
+        } else if (cJSON_IsNumber(j_br)) {
+            if (led.christmas_mode) {
+                idealled_ble_set_rgb(led.r, led.g, led.b, br);
+            } else {
+                idealled_ble_set_rgb(led.r, led.g, led.b, br);
+            }
+        } else if (cJSON_IsBool(j_on) && cJSON_IsTrue(j_on)) {
+            idealled_ble_set_power(true);
+        }
+        return rpc_result(id, cJSON_CreateObject());
+    }
+#endif
 
     if (!strcasecmp(method, "Temperature.GetStatus")) {
         if (cid != 100 && cid != 101) return rpc_error(id, RPC_ERR_NOT_FOUND, "No such temperature");
@@ -1092,7 +1235,11 @@ esp_err_t shelly_rpc_init(httpd_handle_t server)
         ESP_LOGW(TAG, "mDNS lease handler registration failed: %s", esp_err_to_name(lease_err));
     }
 #endif
-    event_log_add("RPC", "Shelly Gen2+ RPC ready (%s: switch:0..4, light:5, switch:6..17, temp:100..101)", s_dev_id);
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    event_log_add("RPC", "Shelly Gen2+ RPC ready (%s: switch:0..6, light:8, rgb:7, switch:9..20, temp:100..101)", s_dev_id);
+#else
+    event_log_add("RPC", "Shelly Gen2+ RPC ready (%s: switch:0..4, light:0, temp:100..101)", s_dev_id);
+#endif
     return ESP_OK;
 }
 

@@ -49,6 +49,15 @@ menu "Truma-Victron Bridge Configuration (ESP32-S3)"
         endchoice
     endmenu
 
+    config BRIDGE_ENABLE_IDEALLED
+        bool "Enable iDeal LED BLE fairy lights control"
+        default y
+        help
+            Adds NimBLE central control for iDeal LED / ideal LED+ Bluetooth
+            fairy lights (advertised names ISP-/IDL-/ULK-), exposed to the Cerbo
+            as a Shelly RGB component ("Fairy Lights Color") and two switches
+            ("Fairy Lights" power and "Fairy Lights Christmas").
+
     menu "Truma CP Plus LIN Bus UART"
         config TRUMA_LIN_UART_NUM
             int "LIN UART port number"

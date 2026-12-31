@@ -1,5 +1,6 @@
 /*
  * Mobile-friendly single-page Web UI + REST API + OTA upload for Truma-Victron Bridge
+ * including the optional iDeal LED BLE fairy lights card and /api/fairy endpoint.
  */
 #include "diagnostics.h"
 #include "web_ui.h"
@@ -9,6 +10,9 @@
 #include "net_mgr.h"
 #include "shelly_rpc.h"
 #include "event_log.h"
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+#include "idealled_ble.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +66,16 @@ static const char INDEX_HTML[] =
 "<button id='wHot' onclick='setWater(60)'>Hot 60C</button>"
 "<button id='wBst' onclick='setWater(200)'>Boost</button></div>"
 "</div>"
+"<div id='fairySec'>"
+"<h2>Fairy Lights (iDeal LED BLE) <span id='ledPill' class='pill'>BLE ...</span></h2><div class='card'>"
+"<div class='lbl' id='ledInfo'>Scanning...</div>"
+"<div class='row'><button id='bLedPwr' onclick='toggleLedPwr()'>Power: --</button>"
+"<button id='bLedXmas' onclick='toggleLedXmas()'>Christmas Mode</button>"
+"<input type='color' id='ledCol' value='#ffc878' onchange='setLedColor()'></div>"
+"<div class='row'><span class='lbl'>Brightness:</span>"
+"<input type='range' id='ledBr' min='5' max='100' value='80' oninput='onLedBr(this.value)' onchange='setLedColor()'>"
+"<span id='ledBrVal'>80%</span></div>"
+"</div></div>"
 "<h2>Settings &amp; Clock</h2><div class='card'>"
 "<div class='row'><span class='lbl'>Electric Switch Mode:</span>"
 "<select id='elecMode'><option value='0'>Mix 1 (900W)</option><option value='1'>Mix 2 (1800W)</option>"
@@ -72,6 +86,8 @@ static const char INDEX_HTML[] =
 "<div style='font-size:.8rem;color:#9ca3af;margin-bottom:8px'>POSIX TZ string; POSIX offsets are inverted. Examples: US Eastern EST5EDT,M3.2.0,M11.1.0 (default), US Central CST6CDT,M3.2.0,M11.1.0, UTC UTC0. Leave blank to reset to the default.</div>"
 "<div class='row'><label><input type='checkbox' id='clkSync'> Auto-sync CP Plus clock</label>"
 "<button onclick='syncTime()'>Sync Clock from Browser</button></div>"
+"<div class='row' id='ledTgtRow'><span class='lbl'>Fairy Lights MAC/Name (blank=auto):</span>"
+"<input id='ledTgt' style='flex:1' placeholder='ISP-XXXXXX or AA:BB:...'></div>"
 "<div class='row' id='wifiRow'><span class='lbl'>WiFi SSID:</span><input id='ssid' style='width:120px'>"
 "<input id='pass' type='password' placeholder='Password' style='width:120px'></div>"
 "<div class='row'><button onclick='saveCfg()'>Save Settings</button><span id='cfgMsg' class='lbl'></span></div>"
@@ -114,12 +130,21 @@ static const char INDEX_HTML[] =
 "document.getElementById('wEco').className=st.target_water_c==40?'on':'';"
 "document.getElementById('wHot').className=st.target_water_c==60?'on':'';"
 "document.getElementById('wBst').className=st.target_water_c==200?'on':'';"
+"if(st.fairy){"
+"const f=st.fairy;const lp=document.getElementById('ledPill');"
+"lp.textContent=f.ready?'BLE Ready':(f.connected?'BLE Settling':'BLE Scanning');"
+"lp.className='pill '+(f.ready?'ok':'bad');"
+"document.getElementById('ledInfo').textContent=f.connected?(f.name+' ('+f.mac+', '+(f.type1?'TYPE1':'TYPE2')+')'):'Searching for ISP-/IDL-/ULK-...';"
+"const bp=document.getElementById('bLedPwr');bp.textContent='Power: '+(f.on?'ON':'OFF');bp.className=f.on?'on':'';"
+"const bx=document.getElementById('bLedXmas');bx.className=(f.on&&f.christmas)?'on':'';"
+"}else{document.getElementById('fairySec').style.display='none';document.getElementById('ledTgtRow').style.display='none';}"
 "document.getElementById('sysInfo').textContent=st.transport+' | '+st.ip+' | '+st.shelly_id+' | FW '+st.fw;"
 "}catch(e){console.error(e);}}"
 "async function loadCfg(){try{const c=await api('/api/config');"
 "document.getElementById('elecMode').value=c.electric_target_mode;"
 "document.getElementById('tz').value=c.tz_posix;document.getElementById('clockFormat').value=c.clock_format==12?'12':'24';document.getElementById('tempUnit').value=c.temp_unit=='F'?'F':'C';if(c.last_room_target_c>=5)sliderC=c.last_room_target_c;unitsReady=false;applyUnit(c.temp_unit);"
 "document.getElementById('clkSync').checked=c.clock_sync_enable;"
+"document.getElementById('ledTgt').value=c.idealled_target||'';"
 "document.getElementById('ssid').value=c.wifi_ssid||'';"
 "if(!c.wifi_enabled)document.getElementById('wifiRow').style.display='none';"
 "}catch(e){}}"
@@ -127,16 +152,24 @@ static const char INDEX_HTML[] =
 "document.getElementById('logs').textContent=l.map(x=>(x.ms/1000).toFixed(1)+'s ['+x.t+'] '+x.m).reverse().join('\\n');"
 "}catch(e){}}"
 "async function ctrl(b){try{await api('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});refresh();}catch(e){alert(e.message);}}"
+"async function fairy(b){try{await api('/api/fairy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});refresh();}catch(e){alert(e.message);}}"
 "function toggleHeat(){if(!st)return;ctrl({heat:!(st.target_room_c>=5)});}"
 "function toggleFan(){if(!st)return;ctrl({fan_high:st.heating_mode!=10});}"
 "function toggleElec(){if(!st)return;ctrl({electric:!(st.energy_mix==2||st.energy_mix==3)});}"
 "function onSlider(v){document.getElementById('rSVal').textContent=v+' \\u00b0'+unit;}"
 "function setRoom(v){let c=Number(v);if(unit=='F')c=Math.round((c-32)*5/9);c=Math.max(5,Math.min(30,c));ctrl({heat:true,target_room_c:c});}"
 "function setWater(m){ctrl({water_mode:m});}"
+"function onLedBr(v){document.getElementById('ledBrVal').textContent=v+'%';}"
+"function toggleLedPwr(){if(!st||!st.fairy)return;fairy({on:!st.fairy.on});}"
+"function toggleLedXmas(){if(!st||!st.fairy)return;fairy({christmas:!(st.fairy.on&&st.fairy.christmas)});}"
+"function setLedColor(){const h=document.getElementById('ledCol').value;"
+"const r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(5,7),16);"
+"const br=Number(document.getElementById('ledBr').value);fairy({r,g,b,brightness:br});}"
 "async function saveCfg(){try{await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({"
 "electric_target_mode:Number(document.getElementById('elecMode').value),temp_unit:document.getElementById('tempUnit').value,"
 "tz_posix:document.getElementById('tz').value.trim(),clock_format:Number(document.getElementById('clockFormat').value),"
 "clock_sync_enable:document.getElementById('clkSync').checked,"
+"idealled_target:document.getElementById('ledTgt').value,"
 "wifi_ssid:document.getElementById('ssid').value,"
 "wifi_pass:document.getElementById('pass').value})});"
 "applyUnit(document.getElementById('tempUnit').value);refresh();document.getElementById('cfgMsg').textContent='Saved';}catch(e){document.getElementById('cfgMsg').textContent='Error: '+e.message;}}"
@@ -222,6 +255,23 @@ static esp_err_t handle_api_status(httpd_req_t *req)
     cJSON_AddStringToObject(o, "fw", app->version);
     storage_sleep_add_json(o);
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    idealled_state_t led;
+    idealled_ble_get_state(&led);
+    cJSON *f = cJSON_CreateObject();
+    cJSON_AddBoolToObject(f, "connected", led.connected);
+    cJSON_AddBoolToObject(f, "ready", led.ready);
+    cJSON_AddBoolToObject(f, "type1", led.is_type1);
+    cJSON_AddStringToObject(f, "name", led.dev_name);
+    cJSON_AddStringToObject(f, "mac", led.dev_mac);
+    cJSON_AddBoolToObject(f, "on", led.power_on);
+    cJSON_AddNumberToObject(f, "r", led.r);
+    cJSON_AddNumberToObject(f, "g", led.g);
+    cJSON_AddNumberToObject(f, "b", led.b);
+    cJSON_AddNumberToObject(f, "brightness", led.brightness_pct);
+    cJSON_AddBoolToObject(f, "christmas", led.christmas_mode);
+    cJSON_AddItemToObject(o, "fairy", f);
+#endif
 
     return send_json(req, o);
 }
@@ -292,6 +342,37 @@ static esp_err_t handle_api_control(httpd_req_t *req)
     return send_json(req, ok);
 }
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+static esp_err_t handle_api_fairy(httpd_req_t *req)
+{
+    if (deny_if_not_cerbo(req)) return ESP_FAIL;
+    cJSON *root = read_json_body(req);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad JSON");
+
+    const cJSON *j_on   = cJSON_GetObjectItemCaseSensitive(root, "on");
+    const cJSON *j_xmas = cJSON_GetObjectItemCaseSensitive(root, "christmas");
+    const cJSON *j_r    = cJSON_GetObjectItemCaseSensitive(root, "r");
+    const cJSON *j_g    = cJSON_GetObjectItemCaseSensitive(root, "g");
+    const cJSON *j_b    = cJSON_GetObjectItemCaseSensitive(root, "b");
+    const cJSON *j_br   = cJSON_GetObjectItemCaseSensitive(root, "brightness");
+
+    if (cJSON_IsBool(j_xmas)) {
+        idealled_ble_set_christmas_mode(cJSON_IsTrue(j_xmas));
+    } else if (cJSON_IsNumber(j_r) && cJSON_IsNumber(j_g) && cJSON_IsNumber(j_b)) {
+        idealled_state_t led;
+        idealled_ble_get_state(&led);
+        uint8_t br = cJSON_IsNumber(j_br) ? (uint8_t)j_br->valueint : led.brightness_pct;
+        idealled_ble_set_rgb((uint8_t)j_r->valueint, (uint8_t)j_g->valueint, (uint8_t)j_b->valueint, br);
+    } else if (cJSON_IsBool(j_on)) {
+        idealled_ble_set_power(cJSON_IsTrue(j_on));
+    }
+
+    cJSON_Delete(root);
+    cJSON *ok = cJSON_CreateObject();
+    cJSON_AddBoolToObject(ok, "ok", true);
+    return send_json(req, ok);
+}
+#endif
 
 static esp_err_t handle_api_config_get(httpd_req_t *req)
 {
@@ -305,6 +386,7 @@ static esp_err_t handle_api_config_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "temp_unit", cfg.temp_fahrenheit ? "F" : "C");
     cJSON_AddStringToObject(o, "tz_posix", cfg.tz_posix);
     cJSON_AddNumberToObject(o, "clock_format", cfg.clock_12h ? 12 : 24);
+    cJSON_AddStringToObject(o, "idealled_target", cfg.idealled_target);
     cJSON_AddStringToObject(o, "wifi_ssid", cfg.wifi_ssid);
 #if CONFIG_BRIDGE_NET_WIFI
     cJSON_AddBoolToObject(o, "wifi_enabled", true);
@@ -323,6 +405,7 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
     app_config_t cfg;
     app_config_get(&cfg);
     bool wifi_changed = false;
+    bool led_changed = false;
 
     const cJSON *j_em = cJSON_GetObjectItemCaseSensitive(root, "electric_target_mode");
     if (cJSON_IsNumber(j_em)) cfg.electric_target_mode = (uint8_t)j_em->valueint;
@@ -380,6 +463,12 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
         if (strcmp(previous_tz, cfg.tz_posix) != 0) clock_changed = true;
     }
 
+    const cJSON *j_lt = cJSON_GetObjectItemCaseSensitive(root, "idealled_target");
+    if (cJSON_IsString(j_lt) && strcmp(cfg.idealled_target, j_lt->valuestring) != 0) {
+        strlcpy(cfg.idealled_target, j_lt->valuestring, sizeof(cfg.idealled_target));
+        led_changed = true;
+    }
+
     const cJSON *j_ssid = cJSON_GetObjectItemCaseSensitive(root, "wifi_ssid");
     if (cJSON_IsString(j_ssid) && strcmp(cfg.wifi_ssid, j_ssid->valuestring) != 0) {
         strlcpy(cfg.wifi_ssid, j_ssid->valuestring, sizeof(cfg.wifi_ssid));
@@ -408,6 +497,11 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
     if (wifi_changed) net_mgr_trigger_reconnect();
     /* Update the Cerbo display only; changing units never writes heater settings. */
     if (unit_changed) shelly_rpc_notify_all();
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    if (led_changed) idealled_ble_reconnect();
+#else
+    (void)led_changed;
+#endif
 
     cJSON *ok = cJSON_CreateObject();
     cJSON_AddBoolToObject(ok, "ok", true);
@@ -455,6 +549,9 @@ static void reboot_delayed_task(void *arg)
 {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(800));
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    idealled_ble_save(true);
+#endif
     esp_restart();
 }
 
@@ -504,6 +601,9 @@ static esp_err_t handle_api_ota(httpd_req_t *req)
     err = esp_ota_set_boot_partition(part);
     if (err != ESP_OK) return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    idealled_ble_save(true);
+#endif
     event_log_add("OTA", "Firmware updated (%d bytes), rebooting", req->content_len);
     httpd_resp_sendstr(req, "OK");
     xTaskCreate(reboot_delayed_task, "reboot", 4096, NULL, 5, NULL);
@@ -524,6 +624,9 @@ esp_err_t web_ui_init(httpd_handle_t server)
         { .uri = "/",            .method = HTTP_GET,  .handler = handle_index },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = handle_api_status },
         { .uri = "/api/control", .method = HTTP_POST, .handler = handle_api_control },
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+        { .uri = "/api/fairy",   .method = HTTP_POST, .handler = handle_api_fairy },
+#endif
         { .uri = "/api/config",  .method = HTTP_GET,  .handler = handle_api_config_get },
         { .uri = "/api/config",  .method = HTTP_POST, .handler = handle_api_config_post },
         { .uri = "/api/time",    .method = HTTP_POST, .handler = handle_api_time_post },

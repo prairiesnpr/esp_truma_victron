@@ -27,6 +27,9 @@
 #include "truma_lin.h"
 #include "shelly_rpc.h"
 #include "web_ui.h"
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+#include "idealled_ble.h"
+#endif
 
 static const char *TAG = "main";
 
@@ -35,6 +38,13 @@ static void on_truma_state_change(const truma_state_t *st)
     shelly_rpc_notify_state(st);
 }
 
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+static void on_idealled_state_change(const idealled_state_t *led)
+{
+    (void)led;
+    shelly_rpc_notify_all();
+}
+#endif
 
 #if CONFIG_BRIDGE_NET_USB_NIC
 /* The USB link has no gateway or DNS, so SNTP can't reach the internet. The Cerbo
@@ -239,6 +249,9 @@ void app_main(void)
     ESP_ERROR_CHECK(shelly_rpc_init(server));
     ESP_ERROR_CHECK(web_ui_init(server));
     ESP_ERROR_CHECK(truma_lin_start(on_truma_state_change));
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    ESP_ERROR_CHECK(idealled_ble_start(on_idealled_state_change));
+#endif
 
     xTaskCreate(status_and_clock_task, "status_clk", 3072, NULL, 2, NULL);
     storage_sleep_start();

@@ -2,7 +2,7 @@
 
 ESP32-S3 firmware that connects a Truma Combi heater, through its CP Plus panel, to a stock Victron GX device. The bridge acts as a Truma iNet Box on the CP Plus LIN bus and as a Shelly device on the GX. Plug it into a GX USB port to control and monitor the heater from the GX. Nothing is installed on the GX.
 
-Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) and [danielfett/inetbox.py](https://github.com/danielfett/inetbox.py) (GPL-3.0) for documenting the CP Plus LIN protocol.
+Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) and [danielfett/inetbox.py](https://github.com/danielfett/inetbox.py) (GPL-3.0) for documenting the CP Plus LIN protocol, and to [8none1/idealLED](https://github.com/8none1/idealLED) (MIT) for documenting the iDeal LED Bluetooth protocol.
 
 ## Features
 
@@ -12,6 +12,7 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 - CP Plus clock sync, 12-hour or 24-hour
 - Web UI, diagnostics page and OTA updates
 - Storage sleep while the CP Plus is off
+- iDeal LED Bluetooth string lights from the GX: on/off, color, brightness and Christmas mode
 
 ## Screenshots
 
@@ -133,9 +134,11 @@ Enabled by default. After 10 minutes with the LIN bus silent, the bridge deep-sl
 
 Turn it off with `POST /api/config` and `{"sleep_enabled": false}`. State is shown on `/diag`.
 
-## Fairy lights branch
+## Fairy lights
 
-The `fairy-lights` branch adds control of iDeal LED Bluetooth string lights (on/off, color, brightness and a Christmas mode) through the GX: https://www.amazon.com/dp/B0C6J5LKMJ
+This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The GX shows **Fairy Lights**, **Fairy Lights Christmas** and **Fairy Lights Color**. The `master` branch does not include this.
+
+The bridge finds the lights by Bluetooth name (ISP-, IDL- or ULK-). To pick one set, enter its MAC or name in the web UI. Leave that blank to use the first match.
 
 ## Limitations
 
