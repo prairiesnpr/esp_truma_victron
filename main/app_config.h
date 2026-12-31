@@ -1,0 +1,29 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "esp_err.h"
+
+/* Target mode applied when Shelly "Truma Electric" switch (switch:4) is ON. */
+typedef enum {
+    ELEC_MODE_MIX1 = 0, /* Mix, 900 W */
+    ELEC_MODE_MIX2 = 1, /* Mix, 1800 W (default) */
+    ELEC_MODE_EL1  = 2, /* Electric only, 900 W */
+    ELEC_MODE_EL2  = 3, /* Electric only, 1800 W */
+} electric_target_mode_t;
+
+typedef struct {
+    uint8_t last_room_target_c;      /* 5..30 C, default 20 */
+    bool temp_fahrenheit;            /* display unit, default false = Celsius */
+    uint8_t electric_target_mode;    /* electric_target_mode_t, default ELEC_MODE_MIX2 */
+    bool clock_12h;                  /* CP Plus clock format, default false = 24 h */
+    bool clock_sync_enable;          /* sync CP Plus clock when ESP time is valid */
+    char tz_posix[64];               /* POSIX TZ string */
+    char wifi_ssid[33];              /* WiFi STA SSID (used when BRIDGE_NET_WIFI) */
+    char wifi_pass[65];              /* WiFi STA password */
+} app_config_t;
+
+esp_err_t app_config_init(void);
+void app_config_get(app_config_t *out);
+esp_err_t app_config_save(const app_config_t *cfg);
+esp_err_t app_config_set_last_room_target(uint8_t temp_c);
+const char *app_config_elec_mode_name(uint8_t mode);

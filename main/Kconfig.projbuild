@@ -1,0 +1,98 @@
+menu "Truma-Victron Bridge Configuration (ESP32-S3)"
+
+    choice BRIDGE_NET_TRANSPORT
+        prompt "Network transport to Cerbo GX"
+        default BRIDGE_NET_USB_NIC
+        help
+            USB NIC (CDC-ECM) plugs directly into a Cerbo GX USB host port at
+            172.26.26.1/24 (leasing 172.26.26.2, no gateway/DNS) so it can
+            coexist with esp_honda_victron (172.25.25.1/24).
+            WiFi connects to the RV/home LAN with AP fallback.
+
+        config BRIDGE_NET_USB_NIC
+            bool "USB NIC (CDC-ECM, 172.26.26.1/24)"
+
+        config BRIDGE_NET_WIFI
+            bool "WiFi (STA + AP fallback)"
+    endchoice
+
+    menu "Status LED"
+        choice BRIDGE_LED_TYPE
+            prompt "Status LED type"
+            default BRIDGE_LED_WS2812
+
+            config BRIDGE_LED_WS2812
+                bool "WS2812 addressable RGB LED (RMT)"
+
+            config BRIDGE_LED_GPIO_PLAIN
+                bool "Plain single-color GPIO LED"
+        endchoice
+
+        config BRIDGE_LED_GPIO
+            int "Status LED GPIO"
+            default 21
+            range 0 48
+            help
+                Waveshare ESP32-S3 Mini uses GPIO21 (WS2812 RGB).
+                Generic ESP32-S3 SuperMini / DevKitC often uses GPIO48 (GRB).
+
+        choice BRIDGE_LED_WS2812_ORDER
+            prompt "WS2812 color byte order"
+            depends on BRIDGE_LED_WS2812
+            default BRIDGE_LED_WS2812_ORDER_RGB
+
+            config BRIDGE_LED_WS2812_ORDER_RGB
+                bool "RGB (Waveshare ESP32-S3 Mini)"
+
+            config BRIDGE_LED_WS2812_ORDER_GRB
+                bool "GRB (standard WS2812)"
+        endchoice
+    endmenu
+
+    menu "Truma CP Plus LIN Bus UART"
+        config TRUMA_LIN_UART_NUM
+            int "LIN UART port number"
+            default 1
+            range 1 2
+            help
+                UART0 is reserved for console logging when USB-OTG is used for CDC-ECM.
+
+        config TRUMA_LIN_TX_GPIO
+            int "LIN Transceiver TX GPIO (ESP32 TX -> Transceiver TXD)"
+            default 2
+            range 1 48
+            help
+                Avoid GPIO19 and GPIO20 (native USB D-/D+).
+
+        config TRUMA_LIN_RX_GPIO
+            int "LIN Transceiver RX GPIO (Transceiver RXD -> ESP32 RX)"
+            default 1
+            range 1 48
+            help
+                Avoid GPIO19 and GPIO20 (native USB D-/D+).
+
+        config TRUMA_LIN_ENABLE_GPIO
+            int "Optional LIN Transceiver CS/SLP/EN GPIO (-1 = unused/strapped high)"
+            default 5
+            range -1 48
+            help
+                Set to a GPIO number if driving MCP2004A CS or TJA1021 SLP from the ESP32.
+                Leave -1 if strapped high on the breakout board.
+
+        config TRUMA_LIN_FAULT_GPIO
+            int "Optional LIN Transceiver FAULT/TXE GPIO (-1 = unused)"
+            default 4
+            range -1 48
+            help
+                MCP2004A FAULT/TXE. Read as an input with pull-up and logged; the
+                transceiver drives it low on a fault.
+    endmenu
+
+    config BRIDGE_DEFAULT_TZ
+        string "Default POSIX Timezone (for CP Plus clock sync)"
+        default "EST5EDT,M3.2.0,M11.1.0"
+        help
+            POSIX TZ string for local wall-clock time sent to the CP Plus.
+            America/New_York = EST5EDT,M3.2.0,M11.1.0
+
+endmenu

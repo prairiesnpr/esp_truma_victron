@@ -1,0 +1,125 @@
+# Truma Combi to Victron GX Bridge
+
+ESP32-S3 firmware that connects a Truma Combi heater, through its CP Plus panel, to a stock Victron GX device. The bridge acts as a Truma iNet Box on the CP Plus LIN bus and as a Shelly device on the GX. Plug it into a GX USB port to control and monitor the heater from the GX. Nothing is installed on the GX.
+
+Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) and [danielfett/inetbox.py](https://github.com/danielfett/inetbox.py) (GPL-3.0) for documenting the CP Plus LIN protocol.
+
+## Features
+
+- GX Switch pane: room heat, room setpoint, water (Eco, Hot, Boost), fan, vent, and energy source (gas, mix, electric)
+- Read-only status switches: error, heating, at temperature, idle, on gas, on electric
+- Room and water temperature sensors (Venus OS v3.90 or newer)
+- CP Plus clock sync, 12-hour or 24-hour
+- Web UI, diagnostics page and OTA updates
+- Storage sleep while the CP Plus is off
+
+## Parts
+
+| Part | Notes |
+|---|---|
+| Waveshare ESP32-S3-Zero | Tested board. WS2812 LED on GPIO21. |
+| [SK Pang / Copperhill LIN Bus Breakout Board](https://copperhilltech.com/lin-bus-breakout-board/), MCP2004A (SKU LINBUS) | LIN transceiver. **SLAVE mode: JP3 open.** |
+| Short USB-A to USB-C data cable | ESP32-S3 to a GX USB port. Not charge-only. |
+| RJ12 6P6C straight-through splitter, 1 male to 2 female | Taps the cable between the Combi and the CP Plus. |
+| RJ12 6P6C male to 6-pin screw terminal adapter | Breaks out LIN and GND. |
+| RJ12 6P6C male-to-male straight cable | Splitter to the screw terminal adapter, if needed. |
+| Fused 12 V | Powers the breakout VBAT terminal. The RJ12 carries no 12 V. Example fuse: 1 A. |
+
+> **Set the LIN breakout to SLAVE mode: leave jumper JP3 (labeled MASTER) open.** Copperhill says master mode is selected by closing JP3, which connects the 1k master pull-up. The CP Plus is the LIN master, so the bridge is a slave and JP3 must stay open.
+
+## Pinout
+
+### ESP32-S3 to LIN breakout
+
+| ESP32-S3 | LIN breakout | Function |
+|---|---|---|
+| GPIO2 | TXD (JP2) | LIN transmit |
+| GPIO1 | RXD (JP2) | LIN receive |
+| GPIO5 | CS (JP2) | Transceiver enable |
+| GPIO4 | FAULT (JP2) | Fault input |
+| 3V3 | VCC (JP2) | 3.3 V logic |
+| GND | GND (JP2) | Ground |
+| | VBAT (JP1) | Fused 12 V |
+| | LIN (JP1) | RJ12 pin 3 |
+| | GND (JP1) | RJ12 pin 5 and 12 V ground |
+
+### RJ12 6P6C (CP Plus line)
+
+| RJ12 pin | Wire on the tested cable | Signal |
+|---|---|---|
+| 1 | | Not used |
+| 2 | | Not used |
+| 3 | Red | LIN |
+| 4 | | Not used |
+| 5 | Yellow | GND |
+| 6 | | Not used |
+
+Wire colors vary. Count the pins.
+
+```
+Cerbo GX --USB-A to USB-C--> ESP32-S3-Zero
+                              GPIO2 ---- TXD
+                              GPIO1 ---- RXD
+                              GPIO5 ---- CS       LIN breakout (JP3 MASTER open)
+                              GPIO4 ---- FAULT
+                              3V3   ---- VCC
+                              GND   ---- GND
+                                         VBAT --- fused 12 V
+                                         LIN  --- RJ12 pin 3
+                                         GND  --- RJ12 pin 5
+
+Combi == RJ12 == CP Plus
+          ||
+   RJ12 splitter (1 male to 2 female)
+          ||
+   RJ12 screw terminal adapter
+```
+
+## Install
+
+For a board that is already flashed. To build it, use ESP-IDF v5.4, target `esp32s3`: [ESP-IDF Get Started](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32s3/get-started/index.html). Build with `./build-fresh.sh`.
+
+1. Plug the bridge into a GX USB port. It appears as a USB network adapter at `172.26.26.1`.
+2. Register it on the CP Plus, once: **Settings → RESET**, then **PR SET**.
+3. On the GX, open **Settings → Integrations → Shelly Devices**. If the bridge is not listed, add it manually at `172.26.26.1`. Enable every channel.
+
+The room and water temperature sensors need Venus OS v3.90 or newer.
+
+**Truma Room Setpoint** is a slider. The number is the temperature in °C (5–30) or °F (41–86). A positive setpoint also turns room heat on, except during fan-only venting.
+
+## Web UI
+
+`http://172.26.26.1/`
+
+- Live status and heater controls
+- Temperature unit: °C (default) or °F
+- Clock format: 24-hour (default) or 12-hour
+- Timezone, clock sync, OTA and reboot
+- Diagnostics: `http://172.26.26.1/diag`
+
+On USB, control requests are accepted only from `172.26.26.0/24`.
+
+## Storage sleep
+
+Enabled by default. After 10 minutes with the LIN bus silent, the bridge deep-sleeps. It wakes when LIN becomes active, or every 15 minutes for a 30-second check. While asleep it is offline on the GX.
+
+Turn it off with `POST /api/config` and `{"sleep_enabled": false}`. State is shown on `/diag`.
+
+## Fairy lights branch
+
+The `fairy-lights` branch adds control of iDeal LED Bluetooth string lights (on/off, color, brightness and a Christmas mode) through the GX: https://www.amazon.com/dp/B0C6J5LKMJ
+
+## Limitations
+
+- Tested only with a Truma Combi and an iNet-ready CP Plus.
+- Modes are separate Shelly switches, not one selector.
+- The GX setpoint slider shows a percentage-style number that stands for the temperature.
+- Temperature sensors need Venus OS v3.90 or newer.
+- The CP Plus ignores a heater command sent before it has reported its status. The bridge waits for that status.
+- On Venus OS 3.87, Shelly components that share an id collide. The setpoint uses `light:5`.
+- Switching between `master` and `fairy-lights` changes the Shelly channel ids. Re-enable and regroup them under Shelly Devices.
+- The web UI has no password.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

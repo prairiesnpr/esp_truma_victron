@@ -1,0 +1,539 @@
+/*
+ * Mobile-friendly single-page Web UI + REST API + OTA upload for Truma-Victron Bridge
+ */
+#include "diagnostics.h"
+#include "web_ui.h"
+#include "truma_lin.h"
+#include "app_config.h"
+#include "storage_sleep.h"
+#include "net_mgr.h"
+#include "shelly_rpc.h"
+#include "event_log.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_app_desc.h"
+#include "esp_ota_ops.h"
+#include "esp_timer.h"
+#include "cJSON.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "web_ui";
+
+static const char INDEX_HTML[] =
+"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+"<title>Truma Combi Bridge</title><style>"
+"body{font-family:system-ui,-apple-system,sans-serif;background:#111827;color:#f3f4f6;margin:0;padding:12px;max-width:640px;margin:auto}"
+"h1{font-size:1.3rem;margin:4px 0 12px}h2{font-size:1rem;margin:14px 0 8px;color:#93c5fd}"
+".grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.card{background:#1f2937;border-radius:10px;padding:10px}"
+".lbl{font-size:.75rem;color:#9ca3af}.val{font-size:1.25rem;font-weight:600;margin-top:2px}"
+".row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}"
+"button,select,input{background:#374151;color:#fff;border:1px solid #4b5563;border-radius:8px;padding:8px 10px;font-size:.9rem}"
+"button{cursor:pointer}button.on{background:#2563eb;border-color:#60a5fa}button.warn{background:#991b1b;border-color:#f87171}"
+"input[type=range]{flex:1;padding:0}input[type=color]{padding:2px;height:36px;width:54px}"
+".pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:.75rem;background:#374151}"
+".ok{background:#065f46}.bad{background:#7f1d1d}pre{background:#030712;padding:8px;border-radius:8px;font-size:.75rem;max-height:200px;overflow:auto;white-space:pre-wrap}"
+"</style></head><body>"
+"<h1>Truma Combi Bridge <span id='linPill' class='pill'>LIN ...</span></h1><a href='/diag' style='color:#93c5fd'>Diagnostics</a>"
+"<div class='grid'>"
+"<div class='card'><div class='lbl'>Room Temp</div><div class='val' id='rTemp'>--</div><div class='lbl' id='rTgt'>Target: --</div></div>"
+"<div class='card'><div class='lbl'>Water Temp</div><div class='val' id='wTemp'>--</div><div class='lbl' id='wTgt'>Mode: --</div></div>"
+"<div class='card'><div class='lbl'>Energy / Fan</div><div class='val' id='mixVal'>--</div><div class='lbl' id='fanVal'>Fan: --</div></div>"
+"<div class='card'><div class='lbl'>CP Plus / Clock</div><div class='val' id='clkVal'>--</div><div class='lbl' id='errVal'>Err: 0</div></div>"
+"</div>"
+"<h2>Truma Controls</h2><div class='card'>"
+"<div class='row'><button id='bHeat' onclick='toggleHeat()'>Heat: --</button>"
+"<button id='bFan' onclick='toggleFan()'>Fan: --</button>"
+"<button id='bElec' onclick='toggleElec()'>Energy: --</button></div>"
+"<div class='row'><span class='lbl'>Room Target:</span>"
+"<input type='range' id='rSlider' min='5' max='30' value='20' oninput='onSlider(this.value)' onchange='setRoom(this.value)'>"
+"<span id='rSVal'>20 C</span></div>"
+"<div class='row'><span class='lbl'>Water:</span>"
+"<button id='wOff' onclick='setWater(0)'>Off</button>"
+"<button id='wEco' onclick='setWater(40)'>Eco 40C</button>"
+"<button id='wHot' onclick='setWater(60)'>Hot 60C</button>"
+"<button id='wBst' onclick='setWater(200)'>Boost</button></div>"
+"</div>"
+"<h2>Settings &amp; Clock</h2><div class='card'>"
+"<div class='row'><span class='lbl'>Electric Switch Mode:</span>"
+"<select id='elecMode'><option value='0'>Mix 1 (900W)</option><option value='1'>Mix 2 (1800W)</option>"
+"<option value='2'>EL 1 (900W)</option><option value='3'>EL 2 (1800W)</option></select></div>"
+"<div class='row'><span class='lbl'>Temperature Unit:</span><select id='tempUnit'><option value='C'>&deg;C</option><option value='F'>&deg;F</option></select></div>"
+"<div class='row'><span class='lbl'>Clock Format:</span><select id='clockFormat'><option value='24'>24-hour</option><option value='12'>12-hour</option></select></div>"
+"<div class='row'><span class='lbl'>Timezone (POSIX):</span><input id='tz' style='flex:1' maxlength='63' placeholder='EST5EDT,M3.2.0,M11.1.0'></div>"
+"<div style='font-size:.8rem;color:#9ca3af;margin-bottom:8px'>POSIX TZ string; POSIX offsets are inverted. Examples: US Eastern EST5EDT,M3.2.0,M11.1.0 (default), US Central CST6CDT,M3.2.0,M11.1.0, UTC UTC0. Leave blank to reset to the default.</div>"
+"<div class='row'><label><input type='checkbox' id='clkSync'> Auto-sync CP Plus clock</label>"
+"<button onclick='syncTime()'>Sync Clock from Browser</button></div>"
+"<div class='row' id='wifiRow'><span class='lbl'>WiFi SSID:</span><input id='ssid' style='width:120px'>"
+"<input id='pass' type='password' placeholder='Password' style='width:120px'></div>"
+"<div class='row'><button onclick='saveCfg()'>Save Settings</button><span id='cfgMsg' class='lbl'></span></div>"
+"</div>"
+"<h2>System &amp; OTA</h2><div class='card'>"
+"<div class='lbl' id='sysInfo'>--</div>"
+"<div class='row'><input type='file' id='otaFile' accept='.bin'><button onclick='doOta()'>Upload OTA</button>"
+"<button class='warn' onclick='doReboot()'>Reboot</button></div>"
+"<div id='otaMsg' class='lbl'></div>"
+"</div>"
+"<h2>Event Log</h2><pre id='logs'>Loading...</pre>"
+"<script>"
+"let st=null;"
+"let unit='C',sliderC=20,unitsReady=false;"
+"function toUnit(c){return unit=='F'?c*9/5+32:c;}"
+"function showTemp(c,dec){return (dec?toUnit(c).toFixed(1):String(Math.round(toUnit(c))))+' \\u00b0'+unit;}"
+"function showSlider(){const el=document.getElementById('rSlider');el.min=unit=='F'?41:5;el.max=unit=='F'?86:30;el.value=String(Math.round(toUnit(sliderC)));onSlider(el.value);}"
+"function applyUnit(u){u=u=='F'?'F':'C';if(unitsReady&&u==unit)return;unit=u;unitsReady=true;showSlider();"
+"document.getElementById('wEco').textContent='Eco '+Math.round(toUnit(40))+'\\u00b0'+unit;"
+"document.getElementById('wHot').textContent='Hot '+Math.round(toUnit(60))+'\\u00b0'+unit;}"
+"async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());return r.json();}"
+"function toHex(r,g,b){return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join('');}"
+"async function refresh(){try{"
+"st=await api('/api/status');if(st.temp_unit)applyUnit(st.temp_unit);if(st.target_room_c>=5&&st.target_room_c!==sliderC){sliderC=st.target_room_c;if(document.activeElement!==document.getElementById('rSlider'))showSlider();}"
+"const p=document.getElementById('linPill');"
+"p.textContent=st.lin_alive?(st.cp_plus_registered?'LIN OK':'LIN Init?'):'LIN Offline';"
+"p.className='pill '+(st.lin_alive&&st.cp_plus_registered?'ok':'bad');"
+"document.getElementById('rTemp').textContent=st.room_temp_valid?showTemp(st.room_temp_c,true):'--';"
+"document.getElementById('wTemp').textContent=st.water_temp_valid?showTemp(st.water_temp_c,true):'--';"
+"document.getElementById('rTgt').textContent='Target: '+(st.target_room_c>=5?showTemp(st.target_room_c,false):'Off');"
+"document.getElementById('wTgt').textContent='Mode: '+({0:'Off',40:'Eco',60:'Hot',200:'Boost'}[st.target_water_c]||st.target_water_c);"
+"document.getElementById('mixVal').textContent=({0:'None',1:'Gas',2:'Electric',3:'Mix'}[st.energy_mix]||'?')+(st.el_power_w?(' '+st.el_power_w+'W'):'');"
+"document.getElementById('fanVal').textContent='Fan: '+({0:'Off',1:'Eco',10:'High'}[st.heating_mode]||st.heating_mode);"
+"document.getElementById('clkVal').textContent=st.has_clock?(String(st.clock_h).padStart(2,'0')+':'+String(st.clock_m).padStart(2,'0')):'--:--';"
+"document.getElementById('errVal').textContent='Err: '+st.error_code+' | RX:'+st.rx_frames+' TX:'+st.tx_frames;"
+"const bh=document.getElementById('bHeat');bh.textContent='Heat: '+(st.target_room_c>=5?'ON':'OFF');bh.className=st.target_room_c>=5?'on':'';"
+"const bf=document.getElementById('bFan');bf.textContent='Fan: '+(st.heating_mode==10?'HIGH':'ECO');bf.className=st.heating_mode==10?'on':'';"
+"const be=document.getElementById('bElec');const isE=st.energy_mix==2||st.energy_mix==3;be.textContent='Energy: '+(isE?'ELEC/MIX':'GAS');be.className=isE?'on':'';"
+"document.getElementById('wOff').className=st.target_water_c==0?'on':'';"
+"document.getElementById('wEco').className=st.target_water_c==40?'on':'';"
+"document.getElementById('wHot').className=st.target_water_c==60?'on':'';"
+"document.getElementById('wBst').className=st.target_water_c==200?'on':'';"
+"document.getElementById('sysInfo').textContent=st.transport+' | '+st.ip+' | '+st.shelly_id+' | FW '+st.fw;"
+"}catch(e){console.error(e);}}"
+"async function loadCfg(){try{const c=await api('/api/config');"
+"document.getElementById('elecMode').value=c.electric_target_mode;"
+"document.getElementById('tz').value=c.tz_posix;document.getElementById('clockFormat').value=c.clock_format==12?'12':'24';document.getElementById('tempUnit').value=c.temp_unit=='F'?'F':'C';if(c.last_room_target_c>=5)sliderC=c.last_room_target_c;unitsReady=false;applyUnit(c.temp_unit);"
+"document.getElementById('clkSync').checked=c.clock_sync_enable;"
+"document.getElementById('ssid').value=c.wifi_ssid||'';"
+"if(!c.wifi_enabled)document.getElementById('wifiRow').style.display='none';"
+"}catch(e){}}"
+"async function loadLogs(){try{const l=await api('/api/logs');"
+"document.getElementById('logs').textContent=l.map(x=>(x.ms/1000).toFixed(1)+'s ['+x.t+'] '+x.m).reverse().join('\\n');"
+"}catch(e){}}"
+"async function ctrl(b){try{await api('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});refresh();}catch(e){alert(e.message);}}"
+"function toggleHeat(){if(!st)return;ctrl({heat:!(st.target_room_c>=5)});}"
+"function toggleFan(){if(!st)return;ctrl({fan_high:st.heating_mode!=10});}"
+"function toggleElec(){if(!st)return;ctrl({electric:!(st.energy_mix==2||st.energy_mix==3)});}"
+"function onSlider(v){document.getElementById('rSVal').textContent=v+' \\u00b0'+unit;}"
+"function setRoom(v){let c=Number(v);if(unit=='F')c=Math.round((c-32)*5/9);c=Math.max(5,Math.min(30,c));ctrl({heat:true,target_room_c:c});}"
+"function setWater(m){ctrl({water_mode:m});}"
+"async function saveCfg(){try{await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({"
+"electric_target_mode:Number(document.getElementById('elecMode').value),temp_unit:document.getElementById('tempUnit').value,"
+"tz_posix:document.getElementById('tz').value.trim(),clock_format:Number(document.getElementById('clockFormat').value),"
+"clock_sync_enable:document.getElementById('clkSync').checked,"
+"wifi_ssid:document.getElementById('ssid').value,"
+"wifi_pass:document.getElementById('pass').value})});"
+"applyUnit(document.getElementById('tempUnit').value);refresh();document.getElementById('cfgMsg').textContent='Saved';}catch(e){document.getElementById('cfgMsg').textContent='Error: '+e.message;}}"
+"async function syncTime(){try{const epoch=Math.floor(Date.now()/1000);"
+"await api('/api/time',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({epoch})});"
+"document.getElementById('cfgMsg').textContent='Clock synced';refresh();}catch(e){alert(e.message);}}"
+"async function doOta(){const f=document.getElementById('otaFile').files[0];if(!f)return alert('Pick a .bin file');"
+"const m=document.getElementById('otaMsg');m.textContent='Uploading...';"
+"try{const r=await fetch('/api/ota',{method:'POST',body:f});if(!r.ok)throw new Error(await r.text());"
+"m.textContent='OTA OK, rebooting...';}catch(e){m.textContent='OTA failed: '+e.message;}}"
+"async function doReboot(){if(!confirm('Reboot bridge?'))return;try{await fetch('/api/reboot',{method:'POST'});}catch(e){}}"
+"loadCfg();refresh();loadLogs();setInterval(refresh,3000);setInterval(loadLogs,5000);"
+"</script></body></html>";
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *obj)
+{
+    char *s = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    if (!s) return httpd_resp_send_500(req);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_sendstr(req, s);
+    free(s);
+    return err;
+}
+
+static cJSON *read_json_body(httpd_req_t *req)
+{
+    int len = req->content_len;
+    if (len <= 0 || len > 1024) return NULL;
+    char *buf = malloc((size_t)len + 1);
+    if (!buf) return NULL;
+    int got = httpd_req_recv(req, buf, (size_t)len);
+    if (got <= 0) { free(buf); return NULL; }
+    buf[got] = '\0';
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    return root;
+}
+
+static esp_err_t handle_index(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_sendstr(req, INDEX_HTML);
+}
+
+static esp_err_t handle_api_status(httpd_req_t *req)
+{
+    truma_state_t st;
+    truma_lin_get_state(&st);
+    char ip[24], trans[48];
+    net_mgr_get_ip(ip, sizeof(ip));
+    net_mgr_get_transport_desc(trans, sizeof(trans));
+    const esp_app_desc_t *app = esp_app_get_description();
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "lin_alive", st.lin_alive);
+    cJSON_AddBoolToObject(o, "cp_plus_registered", st.cp_plus_registered);
+    cJSON_AddBoolToObject(o, "has_status", st.has_status);
+    cJSON_AddBoolToObject(o, "has_clock", st.has_clock);
+    cJSON_AddBoolToObject(o, "room_temp_valid", st.room_temp_valid);
+    cJSON_AddNumberToObject(o, "room_temp_c", st.current_temp_room_c);
+    cJSON_AddBoolToObject(o, "water_temp_valid", st.water_temp_valid);
+    cJSON_AddNumberToObject(o, "water_temp_c", st.current_temp_water_c);
+    cJSON_AddNumberToObject(o, "target_room_c", st.target_temp_room_c);
+    cJSON_AddNumberToObject(o, "target_water_c", st.target_temp_water_c);
+    cJSON_AddNumberToObject(o, "heating_mode", st.heating_mode);
+    cJSON_AddNumberToObject(o, "energy_mix", st.energy_mix);
+    cJSON_AddNumberToObject(o, "el_power_w", st.el_power_level_w);
+    cJSON_AddNumberToObject(o, "operating_status", st.operating_status);
+    cJSON_AddNumberToObject(o, "error_code", st.error_code);
+    cJSON_AddNumberToObject(o, "clock_h", st.clock_hour);
+    cJSON_AddNumberToObject(o, "clock_m", st.clock_min);
+    cJSON_AddNumberToObject(o, "rx_frames", st.rx_frames);
+    cJSON_AddNumberToObject(o, "tx_frames", st.tx_frames);
+    {
+        app_config_t ucfg;
+        app_config_get(&ucfg);
+        cJSON_AddStringToObject(o, "temp_unit", ucfg.temp_fahrenheit ? "F" : "C");
+    }
+    cJSON_AddStringToObject(o, "ip", ip);
+    cJSON_AddStringToObject(o, "transport", trans);
+    cJSON_AddStringToObject(o, "shelly_id", shelly_rpc_device_id());
+    cJSON_AddStringToObject(o, "fw", app->version);
+    storage_sleep_add_json(o);
+
+
+    return send_json(req, o);
+}
+
+
+static bool deny_if_not_cerbo(httpd_req_t *req)
+{
+    if (shelly_rpc_peer_allowed(req)) return false;
+    httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Control is limited to the Cerbo subnet");
+    return true;
+}
+
+static esp_err_t handle_api_control(httpd_req_t *req)
+{
+    if (deny_if_not_cerbo(req)) return ESP_FAIL;
+    cJSON *root = read_json_body(req);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad JSON");
+
+    truma_state_t st;
+    truma_lin_get_state(&st);
+    app_config_t cfg;
+    app_config_get(&cfg);
+
+    const cJSON *j_heat = cJSON_GetObjectItemCaseSensitive(root, "heat");
+    const cJSON *j_tgt  = cJSON_GetObjectItemCaseSensitive(root, "target_room_c");
+    if (cJSON_IsBool(j_heat) || cJSON_IsNumber(j_tgt)) {
+        uint8_t tc = cJSON_IsNumber(j_tgt) ? (uint8_t)j_tgt->valueint : cfg.last_room_target_c;
+        if (tc >= 5 && tc <= 30) app_config_set_last_room_target(tc);
+        bool on = cJSON_IsBool(j_heat) ? cJSON_IsTrue(j_heat) : (tc >= 5);
+        uint8_t fan = (st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
+        truma_lin_set_room_heat(on, tc, fan);
+    }
+
+    const cJSON *j_water = cJSON_GetObjectItemCaseSensitive(root, "water_mode");
+    if (j_water) {
+        int wm = cJSON_IsNumber(j_water) ? j_water->valueint : -1;
+        if (!cJSON_IsNumber(j_water) ||
+            (wm != TRUMA_WATER_OFF && wm != TRUMA_WATER_ECO &&
+             wm != TRUMA_WATER_HOT && wm != TRUMA_WATER_BOOST)) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid water_mode");
+        }
+        truma_lin_set_water_mode((truma_water_mode_t)wm);
+    }
+
+    const cJSON *j_fan = cJSON_GetObjectItemCaseSensitive(root, "fan_high");
+    if (cJSON_IsBool(j_fan)) {
+        truma_lin_set_fan_mode(cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
+    }
+
+    const cJSON *j_elec = cJSON_GetObjectItemCaseSensitive(root, "electric");
+    if (cJSON_IsBool(j_elec)) {
+        if (!cJSON_IsTrue(j_elec)) {
+            truma_lin_set_energy(TRUMA_MIX_GAS, 0);
+        } else {
+            switch (cfg.electric_target_mode) {
+                case ELEC_MODE_MIX1: truma_lin_set_energy(TRUMA_MIX_MIX, 900); break;
+                case ELEC_MODE_EL1:  truma_lin_set_energy(TRUMA_MIX_ELECTRICITY, 900); break;
+                case ELEC_MODE_EL2:  truma_lin_set_energy(TRUMA_MIX_ELECTRICITY, 1800); break;
+                default:             truma_lin_set_energy(TRUMA_MIX_MIX, 1800); break;
+            }
+        }
+    }
+
+    cJSON_Delete(root);
+    cJSON *ok = cJSON_CreateObject();
+    cJSON_AddBoolToObject(ok, "ok", true);
+    return send_json(req, ok);
+}
+
+
+static esp_err_t handle_api_config_get(httpd_req_t *req)
+{
+    app_config_t cfg;
+    app_config_get(&cfg);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "last_room_target_c", cfg.last_room_target_c);
+    cJSON_AddNumberToObject(o, "electric_target_mode", cfg.electric_target_mode);
+    cJSON_AddBoolToObject(o, "clock_sync_enable", cfg.clock_sync_enable);
+    cJSON_AddBoolToObject(o, "sleep_enabled", storage_sleep_enabled());
+    cJSON_AddStringToObject(o, "temp_unit", cfg.temp_fahrenheit ? "F" : "C");
+    cJSON_AddStringToObject(o, "tz_posix", cfg.tz_posix);
+    cJSON_AddNumberToObject(o, "clock_format", cfg.clock_12h ? 12 : 24);
+    cJSON_AddStringToObject(o, "wifi_ssid", cfg.wifi_ssid);
+#if CONFIG_BRIDGE_NET_WIFI
+    cJSON_AddBoolToObject(o, "wifi_enabled", true);
+#else
+    cJSON_AddBoolToObject(o, "wifi_enabled", false);
+#endif
+    return send_json(req, o);
+}
+
+static esp_err_t handle_api_config_post(httpd_req_t *req)
+{
+    if (deny_if_not_cerbo(req)) return ESP_FAIL;
+    cJSON *root = read_json_body(req);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad JSON");
+
+    app_config_t cfg;
+    app_config_get(&cfg);
+    bool wifi_changed = false;
+
+    const cJSON *j_em = cJSON_GetObjectItemCaseSensitive(root, "electric_target_mode");
+    if (cJSON_IsNumber(j_em)) cfg.electric_target_mode = (uint8_t)j_em->valueint;
+
+    bool unit_changed = false;
+    const cJSON *j_unit = cJSON_GetObjectItemCaseSensitive(root, "temp_unit");
+    if (j_unit) {
+        if (!cJSON_IsString(j_unit) ||
+            (strcmp(j_unit->valuestring, "C") != 0 && strcmp(j_unit->valuestring, "F") != 0)) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "temp_unit must be C or F");
+        }
+        bool f = strcmp(j_unit->valuestring, "F") == 0;
+        unit_changed = (f != cfg.temp_fahrenheit);
+        cfg.temp_fahrenheit = f;
+    }
+
+    const cJSON *j_sleep = cJSON_GetObjectItemCaseSensitive(root, "sleep_enabled");
+    if (cJSON_IsBool(j_sleep)) storage_sleep_set_enabled(cJSON_IsTrue(j_sleep));
+
+    const cJSON *j_cs = cJSON_GetObjectItemCaseSensitive(root, "clock_sync_enable");
+    if (cJSON_IsBool(j_cs)) cfg.clock_sync_enable = cJSON_IsTrue(j_cs);
+
+    char previous_tz[sizeof(cfg.tz_posix)];
+    strlcpy(previous_tz, cfg.tz_posix, sizeof(previous_tz));
+    bool clock_changed = false;
+    const cJSON *j_cf = cJSON_GetObjectItemCaseSensitive(root, "clock_format");
+    if (j_cf) {
+        if (!cJSON_IsNumber(j_cf) || (j_cf->valuedouble != 12 && j_cf->valuedouble != 24)) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "clock_format must be 12 or 24");
+        }
+        bool h12 = j_cf->valuedouble == 12;
+        clock_changed = h12 != cfg.clock_12h;
+        cfg.clock_12h = h12;
+    }
+
+    const cJSON *j_tz = cJSON_GetObjectItemCaseSensitive(root, "tz_posix");
+    if (j_tz) {
+        if (!cJSON_IsString(j_tz) || strlen(j_tz->valuestring) >= sizeof(cfg.tz_posix)) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "tz_posix must be a string of at most 63 characters");
+        }
+        const char *tz = j_tz->valuestring;
+        bool valid = !tz[0] || strlen(tz) >= 3;
+        for (const unsigned char *q = (const unsigned char *)tz; *q; q++) {
+            if (*q <= 0x20 || *q >= 0x7f) valid = false;
+        }
+        if (tz[0] && !((tz[0] >= 'A' && tz[0] <= 'Z') || (tz[0] >= 'a' && tz[0] <= 'z') || tz[0] == '<')) valid = false;
+        if (!valid) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid POSIX timezone");
+        }
+        strlcpy(cfg.tz_posix, tz[0] ? tz : CONFIG_BRIDGE_DEFAULT_TZ, sizeof(cfg.tz_posix));
+        if (strcmp(previous_tz, cfg.tz_posix) != 0) clock_changed = true;
+    }
+
+    const cJSON *j_ssid = cJSON_GetObjectItemCaseSensitive(root, "wifi_ssid");
+    if (cJSON_IsString(j_ssid) && strcmp(cfg.wifi_ssid, j_ssid->valuestring) != 0) {
+        strlcpy(cfg.wifi_ssid, j_ssid->valuestring, sizeof(cfg.wifi_ssid));
+        wifi_changed = true;
+    }
+    const cJSON *j_pass = cJSON_GetObjectItemCaseSensitive(root, "wifi_pass");
+    if (cJSON_IsString(j_pass) && j_pass->valuestring[0]) {
+        strlcpy(cfg.wifi_pass, j_pass->valuestring, sizeof(cfg.wifi_pass));
+        wifi_changed = true;
+    }
+
+    cJSON_Delete(root);
+    esp_err_t save_err = app_config_save(&cfg);
+    if (save_err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save settings");
+    /* Only the clock is updated; clock settings never write heater settings. */
+    if (clock_changed) {
+        time_t now = time(NULL);
+        if (now > 1700000000) {
+            struct tm lt;
+            localtime_r(&now, &lt);
+            truma_lin_set_clock((uint8_t)lt.tm_hour, (uint8_t)lt.tm_min, (uint8_t)lt.tm_sec);
+        }
+    }
+    event_log_add("CFG", "Settings saved (elec=%s, clk_sync=%d)",
+                  app_config_elec_mode_name(cfg.electric_target_mode), cfg.clock_sync_enable ? 1 : 0);
+    if (wifi_changed) net_mgr_trigger_reconnect();
+    /* Update the Cerbo display only; changing units never writes heater settings. */
+    if (unit_changed) shelly_rpc_notify_all();
+
+    cJSON *ok = cJSON_CreateObject();
+    cJSON_AddBoolToObject(ok, "ok", true);
+    return send_json(req, ok);
+}
+
+static esp_err_t handle_api_time_post(httpd_req_t *req)
+{
+    if (deny_if_not_cerbo(req)) return ESP_FAIL;
+    cJSON *root = read_json_body(req);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad JSON");
+    const cJSON *j_ep = cJSON_GetObjectItemCaseSensitive(root, "epoch");
+    if (!cJSON_IsNumber(j_ep) || j_ep->valuedouble < 1700000000.0) {
+        cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid epoch");
+    }
+
+    struct timeval tv = { .tv_sec = (time_t)j_ep->valuedouble, .tv_usec = 0 };
+    settimeofday(&tv, NULL);
+    diagnostics_time_synced("Browser");
+    cJSON_Delete(root);
+
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    truma_lin_set_clock((uint8_t)lt.tm_hour, (uint8_t)lt.tm_min, (uint8_t)lt.tm_sec);
+
+    cJSON *ok = cJSON_CreateObject();
+    cJSON_AddBoolToObject(ok, "ok", true);
+    return send_json(req, ok);
+}
+
+static esp_err_t handle_api_logs(httpd_req_t *req)
+{
+    char *buf = malloc(8192);
+    if (!buf) return httpd_resp_send_500(req);
+    event_log_dump_json(buf, 8192);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_sendstr(req, buf);
+    free(buf);
+    return err;
+}
+
+static void reboot_delayed_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(800));
+    esp_restart();
+}
+
+static esp_err_t ota_fail(httpd_req_t *req, httpd_err_code_t code, const char *msg)
+{
+    storage_sleep_ota_active(false);
+    return httpd_resp_send_err(req, code, msg);
+}
+
+static esp_err_t handle_api_ota(httpd_req_t *req)
+{
+    if (deny_if_not_cerbo(req)) return ESP_FAIL;
+    storage_sleep_ota_active(true);
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    if (!part) return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No OTA partition");
+
+    esp_ota_handle_t h = 0;
+    esp_err_t err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h);
+    if (err != ESP_OK) return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+
+    char *buf = malloc(4096);
+    if (!buf) { esp_ota_abort(h); storage_sleep_ota_active(false); return httpd_resp_send_500(req); }
+
+    int remaining = req->content_len;
+    int timeouts = 0;
+    while (remaining > 0) {
+        int r = httpd_req_recv(req, buf, remaining > 4096 ? 4096 : remaining);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= 5) continue;
+            free(buf);
+            esp_ota_abort(h);
+            return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "RX failed");
+        }
+        timeouts = 0;
+        err = esp_ota_write(h, buf, (size_t)r);
+        if (err != ESP_OK) {
+            free(buf);
+            esp_ota_abort(h);
+            return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+        }
+        remaining -= r;
+    }
+    free(buf);
+
+    err = esp_ota_end(h);
+    if (err != ESP_OK) return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+    err = esp_ota_set_boot_partition(part);
+    if (err != ESP_OK) return ota_fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+
+    event_log_add("OTA", "Firmware updated (%d bytes), rebooting", req->content_len);
+    httpd_resp_sendstr(req, "OK");
+    xTaskCreate(reboot_delayed_task, "reboot", 4096, NULL, 5, NULL);
+    return ESP_OK;
+}
+
+static esp_err_t handle_api_reboot(httpd_req_t *req)
+{
+    if (deny_if_not_cerbo(req)) return ESP_FAIL;
+    httpd_resp_sendstr(req, "Rebooting");
+    xTaskCreate(reboot_delayed_task, "reboot", 4096, NULL, 5, NULL);
+    return ESP_OK;
+}
+
+esp_err_t web_ui_init(httpd_handle_t server)
+{
+    static const httpd_uri_t uris[] = {
+        { .uri = "/",            .method = HTTP_GET,  .handler = handle_index },
+        { .uri = "/api/status",  .method = HTTP_GET,  .handler = handle_api_status },
+        { .uri = "/api/control", .method = HTTP_POST, .handler = handle_api_control },
+        { .uri = "/api/config",  .method = HTTP_GET,  .handler = handle_api_config_get },
+        { .uri = "/api/config",  .method = HTTP_POST, .handler = handle_api_config_post },
+        { .uri = "/api/time",    .method = HTTP_POST, .handler = handle_api_time_post },
+        { .uri = "/api/logs",    .method = HTTP_GET,  .handler = handle_api_logs },
+        { .uri = "/api/ota",     .method = HTTP_POST, .handler = handle_api_ota },
+        { .uri = "/api/reboot",  .method = HTTP_POST, .handler = handle_api_reboot },
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        httpd_register_uri_handler(server, &uris[i]);
+    }
+    ESP_LOGI(TAG, "Web UI registered on HTTP server");
+    return diagnostics_init(server);
+}
