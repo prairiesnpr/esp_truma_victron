@@ -101,6 +101,8 @@ For a board that is already flashed. To build it, use ESP-IDF v5.4, target `esp3
 2. Register it on the CP Plus, once: **Settings → RESET**, then **PR SET**.
 3. On the GX, open **Settings → Integrations → Shelly Devices**. If the bridge is not listed, add it manually at `172.26.26.1`. Enable every channel.
 
+**Multiple USB network devices:** the GX network settings list only the first USB network device, not the built-in Ethernet port. Everything still works; configuring the built-in Ethernet port from the GX UI in that state is untested.
+
 The room and water temperature sensors need Venus OS v3.90 or newer.
 
 **Truma Room Setpoint** is a slider. The number is the temperature in °C (5–30) or °F (41–86). A positive setpoint also turns room heat on, except during fan-only venting.
