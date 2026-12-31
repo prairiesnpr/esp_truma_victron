@@ -111,6 +111,14 @@ The room and water temperature sensors need Venus OS v3.90 or newer.
 
 `http://172.26.26.1/`
 
+The UI is only reachable over the USB link. From a laptop on the same network as the GX, enable SSH on the GX (set a root password and turn on SSH on LAN), then run:
+
+```bash
+ssh -L 8080:172.26.26.1:80 root@<gx-ip>
+```
+
+and open `http://localhost:8080/`.
+
 - Live status and heater controls
 - Temperature unit: °C (default) or °F
 - Clock format: 24-hour (default) or 12-hour
