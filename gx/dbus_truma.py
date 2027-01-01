@@ -41,18 +41,38 @@ STEP_TO_WATER = {1: 40, 2: 60, 3: 200}
 
 STATUS_LABELS = [
     "Idle",
+    "Off",
     "Heating",
+    "Heating: Gas",
+    "Heating: Electric",
+    "Heating: Gas + Electric",
     "At Temp",
+    "At Temp: Gas",
+    "At Temp: Electric",
+    "At Temp: Gas + Electric",
     "Venting",
+    "Venting: Gas",
+    "Venting: Electric",
+    "Venting: Gas + Electric",
     "Error",
-    "Offline",
-    "Demo: Idle",
-    "Demo: Heating",
-    "Demo: At Temp",
-    "Demo: Venting",
-    "Demo: Error",
+    "Link lost",
+    "DEMO: Idle",
+    "DEMO: Off",
+    "DEMO: Heating",
+    "DEMO: Heating: Gas",
+    "DEMO: Heating: Electric",
+    "DEMO: Heating: Gas + Electric",
+    "DEMO: At Temp",
+    "DEMO: At Temp: Gas",
+    "DEMO: At Temp: Electric",
+    "DEMO: At Temp: Gas + Electric",
+    "DEMO: Venting",
+    "DEMO: Venting: Gas",
+    "DEMO: Venting: Electric",
+    "DEMO: Venting: Gas + Electric",
+    "DEMO: Error",
+    "DEMO: Link lost",
 ]
-BURNER_LABELS = ["Off", "Gas", "Electric", "Mix"]
 
 STATUS_OFF = 0x00
 STATUS_ON = 0x09
@@ -381,9 +401,7 @@ class TrumaDbusDriver:
         svc.add_path(f"{p}/Settings/Labels", POWER_LABELS)
 
         # Read-only status indicators (GenericInput)
-        self._add_generic_input(svc, "burner", "6 Active Burner", "Source", BURNER_LABELS, group="Truma")
-        self._add_generic_input(svc, "status", "7 Status", "State", STATUS_LABELS, group="Truma")
-        self._add_generic_input(svc, "error", "8 Error", "Error", ["No error", "Error"], group="Truma")
+        self._add_generic_input(svc, "status", "6 Status", "State", STATUS_LABELS, group="Truma")
 
         svc.register()
         self.has_fairy = with_fairy
@@ -484,8 +502,8 @@ class TrumaDbusDriver:
         if self.has_fairy:
             self.sw["/SwitchableOutput/fairy_lights/Status"] = STATUS_DISABLED
             self.sw["/SwitchableOutput/fairy_christmas/Status"] = STATUS_DISABLED
-        self.sw["/GenericInput/status/Value"] = 5  # Offline
-        self.sw["/GenericInput/burner/Value"] = 0
+        link_lost = "DEMO: Link lost" if self.last_status.get("demo_mode") else "Link lost"
+        self.sw["/GenericInput/status/Value"] = STATUS_LABELS.index(link_lost)
 
         self.temp_room["/Connected"] = 0
         self.temp_room["/Temperature"] = None
@@ -561,50 +579,38 @@ class TrumaDbusDriver:
         on_gas = bool(bits.get("on_gas", False))
         on_elec = bool(bits.get("on_electric", False))
 
-        if not (lin_ok or demo):
-            st_idx = 5  # Offline
-        elif err:
-            st_idx = 10 if demo else 4  # Error
-        elif demo:
-            if is_heating:
-                st_idx = 7  # Demo: Heating
-            elif at_temp:
-                st_idx = 8  # Demo: At Temp
-            elif vent_on:
-                st_idx = 9  # Demo: Venting
-            else:
-                st_idx = 6  # Demo: Idle
-        else:
-            if is_heating:
-                st_idx = 1  # Heating
-            elif at_temp:
-                st_idx = 2  # At Temp
-            elif vent_on:
-                st_idx = 3  # Venting
-            else:
-                st_idx = 0  # Idle
-
+        source = ""
         if on_gas and on_elec:
-            burner_idx = 3  # Mix
+            source = ": Gas + Electric"
         elif on_gas:
-            burner_idx = 1  # Gas
+            source = ": Gas"
         elif on_elec:
-            burner_idx = 2  # Electric
-        else:
-            burner_idx = 0  # Off
+            source = ": Electric"
 
-        self.sw["/GenericInput/status/Value"] = st_idx
+        simulated_link_lost = demo and int(st.get("demo_simulation", 0) or 0) == 5
+        if simulated_link_lost or not (lin_ok or demo):
+            status_text = "Link lost"
+        elif err:
+            status_text = "Error"
+        elif is_heating:
+            status_text = "Heating" + source
+        elif at_temp:
+            status_text = "At Temp" + source
+        elif vent_on:
+            status_text = "Venting" + source
+        elif source:
+            # The heater is operating for water while room heating is off.
+            status_text = "Heating" + source
+        elif tgt_room < 5 and heating_mode == 0 and tgt_water == 0:
+            status_text = "Off"
+        else:
+            status_text = "Idle"
+        if demo:
+            status_text = "DEMO: " + status_text
+
+        self.sw["/GenericInput/status/Value"] = STATUS_LABELS.index(status_text)
         self.sw["/GenericInput/status/Status"] = 1 if err else 0
-        self.sw["/GenericInput/burner/Value"] = burner_idx
         self.sw["/State"] = 0x103 if err else 0x100
-        error_class, error_description = truma_error(
-            st.get("error_code", 0), int(st.get("operating_status", 0)),
-            bool(st.get("heater_diesel", 0)))
-        has_error = bool(err or error_class)
-        error_label = str(st.get("error_text") or error_description or ("Heater error" if has_error else "No error"))
-        self.sw["/GenericInput/error/Settings/Labels"] = ["No error", error_label if has_error else "Error"]
-        self.sw["/GenericInput/error/Value"] = 1 if has_error else 0
-        self.sw["/GenericInput/error/Status"] = 1 if has_error else 0
 
         self.notifications.sync(st)
 

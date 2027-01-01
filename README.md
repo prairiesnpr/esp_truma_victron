@@ -133,11 +133,11 @@ wget -qO- http://172.26.26.1/gx/uninstall.sh | sh
 
 The web UI shows both commands with copy buttons when D-Bus mode is selected. When switching back to Shelly mode, uninstall the D-Bus driver to avoid duplicate controls. Because the Venus OS v3.90 switch API is still evolving, a future Venus update may require a driver update.
 
-Venus OS sorts groups and controls alphabetically. The numbers before the Truma control names set their order. Heat, Water and Power Source are dropdowns.
+Venus OS sorts groups and controls alphabetically. The numbers before the Truma control names set their order. Heat, Water and Power Source are dropdowns. Status includes the active energy source while heating, for example **Heating: Gas**, **Heating: Electric** or **Heating: Gas + Electric**; other values include **Idle**, **Off** and **Link lost**. Demo mode prefixes the status with **DEMO:**. Heater errors appear in Notifications, with no separate GX error card.
 
 | Group | Controls |
 |---|---|
-| **Truma** | 1 Heat (Off / Eco / High), 2 Room Setpoint, 3 Vent, 4 Water (Off / Eco / Hot / Boost), 5 Power Source, 6 Active Burner, 7 Status, 8 Error |
+| **Truma** | 1 Heat (Off / Eco / High), 2 Room Setpoint, 3 Vent, 4 Water (Off / Eco / Hot / Boost), 5 Power Source, 6 Status |
 
 Room heat turns off only when explicitly switched off; the last setpoint is remembered and restored when heat is turned back on. Run the install command again after a firmware update to update the driver already installed on the GX.
 
