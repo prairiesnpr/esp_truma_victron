@@ -3,6 +3,7 @@
 #include "truma_lin.h"
 #include "storage_sleep.h"
 #include "event_log.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,15 +90,15 @@ static const truma_code_t s_diesel[] = {
 
 
 static const char *const keys[NOTIF_COUNT] = {
- "water_hot","room_setpoint","link_restored","truma_warning",
- "freeze_risk","link_lost","truma_fault","freezing"
+ "water_hot","","link_restored","truma_warning",
+ "freeze_risk","link_lost","truma_fault","freezing","room_not_reaching"
 };
 static const char *const labels[NOTIF_COUNT] = {
- "Water hot","Room at setpoint","Heater link restored","Truma warnings",
- "Freeze risk","Heater link lost","Truma faults","Freezing"
+ "Water hot","","Heater link restored","Truma warnings",
+ "Freeze risk","Heater link lost","Truma faults","Freezing","Room not reaching setpoint"
 };
 static const char *level(int i) {
- return i <= NOTIF_LINK_RESTORED ? "info" : i <= NOTIF_LINK_LOST ? "warning" : "alarm";
+ return i == NOTIF_ROOM_NOT_REACHING ? "warning" : i <= NOTIF_LINK_RESTORED ? "info" : i <= NOTIF_LINK_LOST ? "warning" : "alarm";
 }
 
 typedef struct {
@@ -166,7 +167,7 @@ static void history(const note_t *n,const char *event,int64_t now) {
 
 static void set_note(int i,bool on,const char *text,const app_config_t *cfg,int64_t now) {
  note_t *n=&s_notes[i];
- on=on && (cfg->notify_mask & (1U<<i));
+ on=on && i!=NOTIF_RESERVED_1 && (cfg->notify_mask & (1U<<i));
  if(on) {
    char full[160];
    snprintf(full,sizeof(full),"%s%s",cfg->demo_mode?"DEMO: ":"",text);
@@ -194,7 +195,11 @@ static bool initialized=false, prev_demo=false;
 static bool seen_link=false, lost=false;
 static bool prev_heat=false, prev_water=false;
 static uint8_t prev_heat_target=0, prev_water_target=0;
-static bool wait_heat=false, wait_water=false;
+static bool wait_water=false;
+static bool rm_heat=false, rm_timing=false, rm_late=false, rm_sim=false;
+static uint8_t rm_target=0;
+static int64_t rm_start=0;
+static float rm_sim_temp=0;
 static uint8_t remembered_room=0;
 static bool was_room_risk=false, was_water_risk=false, was_freezing=false;
 
@@ -217,7 +222,8 @@ static void update(void) {
  if(prev_demo!=demo) {
    for(int i=0;i<NOTIF_COUNT;i++) set_note(i,false,"",&cfg,now);
    initialized=false; seen_link=false; lost=false;
-   wait_heat=false; wait_water=false; remembered_room=0;
+   wait_water=false; remembered_room=0;
+   rm_heat=rm_timing=rm_late=rm_sim=false;
    was_room_risk=was_water_risk=was_freezing=false;
    prev_demo=demo;
  }
@@ -250,11 +256,9 @@ static void update(void) {
       prev_heat=heat; prev_water=water;
       prev_heat_target=st.target_temp_room_c;
       prev_water_target=st.target_temp_water_c;
-      wait_heat=demo && heat;
       wait_water=demo && water;
       initialized=true;
    } else {
-      if(heat && (!prev_heat || st.target_temp_room_c>prev_heat_target)) wait_heat=true;
       if(water && (!prev_water || (st.target_temp_water_c!=prev_water_target && st.target_temp_water_c!=TRUMA_WATER_OFF))) wait_water=true;
    }
    float wt=st.target_temp_water_c==TRUMA_WATER_ECO?40.0f:60.0f;
@@ -268,14 +272,45 @@ static void update(void) {
       set_note(NOTIF_WATER_HOT,false,"",&cfg,now);
       set_note(NOTIF_WATER_HOT,true,msg,&cfg,now);
    }
-   if(!heat) { wait_heat=false; set_note(NOTIF_ROOM_SETPOINT,false,"",&cfg,now); }
-   else if(wait_heat && st.room_temp_valid && st.current_temp_room_c>=(float)st.target_temp_room_c) {
-      wait_heat=false;
-      fmt_temp(a,sizeof(a),st.current_temp_room_c,cfg.temp_fahrenheit);
-      snprintf(msg,sizeof(msg),"Room at setpoint (%s)",a);
-      set_note(NOTIF_ROOM_SETPOINT,false,"",&cfg,now);
-      set_note(NOTIF_ROOM_SETPOINT,true,msg,&cfg,now);
+   bool sim_room=demo && sim==DEMO_SIM_ROOM;
+   if(!heat) {
+      rm_timing=false; rm_late=false; rm_sim=false;
+   } else {
+      bool start=!rm_heat || st.target_temp_room_c>rm_target;
+      if(start || (sim_room && !rm_sim)) {
+         rm_timing=false; rm_late=false;
+      }
+      float current=st.current_temp_room_c;
+      bool valid=st.room_temp_valid;
+      if(sim_room) {
+         float limit=(float)st.target_temp_room_c-cfg.room_tolerance_c;
+         if(start || !rm_sim) {
+            rm_sim_temp=limit-2.0f;
+            float floor_temp=cfg.freezing_c+1.0f;
+            if(rm_sim_temp<floor_temp && floor_temp<limit) rm_sim_temp=floor_temp;
+         }
+         current=rm_sim_temp; valid=true;
+      }
+      rm_sim=sim_room;
+      if(!valid) {
+         rm_timing=false;
+      } else if((float)st.target_temp_room_c-current > cfg.room_tolerance_c+0.0001f) {
+         if(!rm_timing) { rm_timing=true; rm_start=now; }
+         int64_t timeout=(int64_t)cfg.room_timeout_min*60000;
+         if(sim_room && timeout>10000) timeout=10000;
+         if(now-rm_start>=timeout) rm_late=true;
+      } else {
+         rm_timing=false; rm_late=false;
+      }
    }
+   rm_heat=heat; rm_target=st.target_temp_room_c;
+   fmt_temp(a,sizeof(a),(float)st.target_temp_room_c,cfg.temp_fahrenheit);
+   snprintf(b,sizeof(b),"%.1f %s",(double)(cfg.temp_fahrenheit?cfg.room_tolerance_c*9.0f/5.0f:cfg.room_tolerance_c),cfg.temp_fahrenheit?"F":"C");
+   if(sim_room)
+      snprintf(msg,sizeof(msg),"Room not reaching setpoint: more than %s below %s for 10 seconds (simulated)",b,a);
+   else
+      snprintf(msg,sizeof(msg),"Room not reaching setpoint: more than %s below %s for %u min",b,a,(unsigned)cfg.room_timeout_min);
+   set_note(NOTIF_ROOM_NOT_REACHING,rm_late,msg,&cfg,now);
    prev_heat=heat; prev_water=water;
    prev_heat_target=st.target_temp_room_c;
    prev_water_target=st.target_temp_water_c;
@@ -310,6 +345,7 @@ static void update(void) {
    }
  }
 
+ if(!link) rm_timing=false;
  for(int i=0;i<NOTIF_COUNT;i++) {
    note_t *n=&s_notes[i];
    if(n->active) {
@@ -370,10 +406,13 @@ void notifications_config_get_json(cJSON *o) {
  app_config_t cfg; app_config_get(&cfg);
  cJSON_AddNumberToObject(o,"freeze_risk_c",cfg.freeze_risk_c);
  cJSON_AddNumberToObject(o,"freezing_c",cfg.freezing_c);
+ cJSON_AddNumberToObject(o,"room_timeout_min",cfg.room_timeout_min);
+ cJSON_AddNumberToObject(o,"room_tolerance_c",cfg.room_tolerance_c);
  cJSON_AddStringToObject(o,"heater_type",cfg.heater_diesel?"diesel":"gas");
  cJSON *en=cJSON_AddObjectToObject(o,"notify_enabled");
  cJSON *ls=cJSON_AddArrayToObject(o,"notification_options");
  for(int i=0;i<NOTIF_COUNT;i++) {
+   if(i==NOTIF_RESERVED_1) continue;
    cJSON_AddBoolToObject(en,keys[i],(cfg.notify_mask&(1U<<i))!=0);
    cJSON *n=cJSON_CreateObject();
    cJSON_AddStringToObject(n,"key",keys[i]);
@@ -400,13 +439,19 @@ const char *notifications_config_validate(const cJSON *root) {
    fv=(float)f->valuedouble;
  }
  if((r||f)&&fv>rv) return "Freezing threshold must not be higher than freeze risk threshold";
+ const cJSON *rt=cJSON_GetObjectItemCaseSensitive(root,"room_timeout_min");
+ const cJSON *rd=cJSON_GetObjectItemCaseSensitive(root,"room_tolerance_c");
+ if(rt && (!cJSON_IsNumber(rt)||!isfinite(rt->valuedouble)||rt->valuedouble<1||rt->valuedouble>1440||rt->valuedouble!=(double)(int)rt->valuedouble))
+   return "Room timeout must be a whole number from 1 to 1440 minutes";
+ if(rd && (!cJSON_IsNumber(rd)||!isfinite(rd->valuedouble)||rd->valuedouble<0.1||rd->valuedouble>20))
+   return "Room tolerance must be between 0.1 and 20 C";
  if(h && (!cJSON_IsString(h)||(strcmp(h->valuestring,"gas")&&strcmp(h->valuestring,"diesel")))) return "heater_type must be gas or diesel";
  if(e) {
    if(!cJSON_IsObject(e)) return "notify_enabled must be an object";
    const cJSON *v;
    cJSON_ArrayForEach(v,e) {
      bool found=false;
-     for(int i=0;i<NOTIF_COUNT;i++) if(v->string&&!strcmp(v->string,keys[i])) found=true;
+     for(int i=0;i<NOTIF_COUNT;i++) if(i!=NOTIF_RESERVED_1&&v->string&&!strcmp(v->string,keys[i])) found=true;
      if(!found||!cJSON_IsBool(v)) return "Invalid notification option";
    }
  }
@@ -420,9 +465,14 @@ void notifications_config_apply(const cJSON *root,void *ptr) {
  const cJSON *h=cJSON_GetObjectItemCaseSensitive(root,"heater_type");
  const cJSON *e=cJSON_GetObjectItemCaseSensitive(root,"notify_enabled");
  if(cJSON_IsNumber(r)) cfg->freeze_risk_c=(float)r->valuedouble;
+ const cJSON *rt=cJSON_GetObjectItemCaseSensitive(root,"room_timeout_min");
+ const cJSON *rd=cJSON_GetObjectItemCaseSensitive(root,"room_tolerance_c");
+ if(cJSON_IsNumber(rt)) cfg->room_timeout_min=(uint16_t)rt->valuedouble;
+ if(cJSON_IsNumber(rd)) cfg->room_tolerance_c=(float)rd->valuedouble;
  if(cJSON_IsNumber(f)) cfg->freezing_c=(float)f->valuedouble;
  if(cJSON_IsString(h)) cfg->heater_diesel=!strcmp(h->valuestring,"diesel");
  if(cJSON_IsObject(e)) for(int i=0;i<NOTIF_COUNT;i++) {
+   if(i==NOTIF_RESERVED_1) continue;
    const cJSON *v=cJSON_GetObjectItemCaseSensitive(e,keys[i]);
    if(cJSON_IsBool(v)) {
      if(cJSON_IsTrue(v)) cfg->notify_mask|=(1U<<i);

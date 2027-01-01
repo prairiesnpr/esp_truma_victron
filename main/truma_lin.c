@@ -1212,7 +1212,7 @@ esp_err_t truma_lin_start(truma_state_cb_t on_change)
 
 esp_err_t truma_lin_set_demo_simulation(int mode)
 {
-    if (mode < DEMO_SIM_NONE || mode > DEMO_SIM_LINK) return ESP_ERR_INVALID_ARG;
+    if (mode < DEMO_SIM_NONE || mode > DEMO_SIM_ROOM) return ESP_ERR_INVALID_ARG;
     if (mode != DEMO_SIM_NONE && !app_config_is_demo_mode()) return ESP_ERR_INVALID_STATE;
     s_demo_simulation = mode;
     return ESP_OK;
