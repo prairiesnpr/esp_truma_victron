@@ -25,6 +25,8 @@ set(bridge_reqs
     esp_driver_rmt
     esp_driver_uart
     esp_timer
+    bt
+    mbedtls
 )
 
 if(CONFIG_BRIDGE_NET_USB_NIC)
@@ -33,6 +35,10 @@ if(CONFIG_BRIDGE_NET_USB_NIC)
 else()
     list(APPEND bridge_srcs "wifi_mgr.c")
     list(APPEND bridge_reqs esp_wifi)
+endif()
+
+if(CONFIG_BRIDGE_ENABLE_IDEALLED)
+    list(APPEND bridge_srcs "idealled_ble.c")
 endif()
 
 idf_component_register(

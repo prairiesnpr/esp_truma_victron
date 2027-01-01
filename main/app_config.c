@@ -71,6 +71,8 @@ esp_err_t app_config_init(void)
         nvs_get_str(h, "ssid", s_cfg.wifi_ssid, &len);
         len = sizeof(s_cfg.wifi_pass);
         nvs_get_str(h, "pass", s_cfg.wifi_pass, &len);
+        len = sizeof(s_cfg.idealled_target);
+        nvs_get_str(h, "led_tgt", s_cfg.idealled_target, &len);
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGW(TAG, "nvs_open read failed: %s", esp_err_to_name(err));
@@ -123,6 +125,7 @@ esp_err_t app_config_save(const app_config_t *cfg)
     nvs_set_str(h, "tz", c.tz_posix);
     nvs_set_str(h, "ssid", c.wifi_ssid);
     nvs_set_str(h, "pass", c.wifi_pass);
+    nvs_set_str(h, "led_tgt", c.idealled_target);
     err = nvs_commit(h);
     nvs_close(h);
 

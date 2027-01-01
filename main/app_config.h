@@ -27,6 +27,7 @@ typedef struct {
     char tz_posix[64];               /* POSIX TZ string */
     char wifi_ssid[33];              /* WiFi STA SSID (used when BRIDGE_NET_WIFI) */
     char wifi_pass[65];              /* WiFi STA password */
+    char idealled_target[32];        /* Optional BLE MAC or name filter (blank = auto) */
 } app_config_t;
 
 esp_err_t app_config_init(void);

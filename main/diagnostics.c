@@ -6,6 +6,9 @@
 #include "app_config.h"
 #include "storage_sleep.h"
 #include "sdkconfig.h"
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+#include "idealled_ble.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,6 +95,30 @@ static esp_err_t api(httpd_req_t *req)
     cJSON_AddStringToObject(ck, "bridge_time", t2);
 
     cJSON_AddItemToObject(root, "USB NIC and Shelly", shelly_rpc_diagnostics());
+
+    cJSON *ble = cJSON_AddObjectToObject(root, "BLE");
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+    idealled_state_t led;
+    memset(&led, 0, sizeof(led));
+    idealled_ble_get_state(&led);
+    cJSON_AddBoolToObject(ble, "connected", led.connected);
+    cJSON_AddBoolToObject(ble, "ready", led.ready);
+    cJSON_AddStringToObject(ble, "name", led.dev_name);
+    cJSON_AddStringToObject(ble, "mac", led.dev_mac);
+    char rssi[48];
+    int8_t current = 0;
+    if (led.connected && idealled_ble_read_rssi(&current)) {
+        snprintf(rssi, sizeof(rssi), "%d dBm", (int)current);
+        cJSON_AddStringToObject(ble, "rssi", rssi);
+    } else if (led.rssi) {
+        snprintf(rssi, sizeof(rssi), "%d dBm (scan)", (int)led.rssi);
+        cJSON_AddStringToObject(ble, "rssi", rssi);
+    } else {
+        cJSON_AddNullToObject(ble, "rssi");
+    }
+#else
+    cJSON_AddStringToObject(ble, "status", "disabled");
+#endif
 
     cJSON *sys = cJSON_AddObjectToObject(root, "System");
     cJSON_AddNumberToObject(sys, "uptime_s", (double)(now_ms() / 1000));
