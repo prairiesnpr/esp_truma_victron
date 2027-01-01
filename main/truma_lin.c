@@ -1230,12 +1230,9 @@ void truma_lin_get_state(truma_state_t *out)
     *out = s_state;
     xSemaphoreGive(s_mtx);
     int sim = truma_lin_demo_simulation();
-    if (sim == DEMO_SIM_WARNING || sim == DEMO_SIM_FAULT) {
-        app_config_t cfg;
-        app_config_get(&cfg);
-        if (sim == DEMO_SIM_WARNING) out->error_code = 255;                 /* W255 */
-        else out->error_code = cfg.heater_diesel ? 560 : 517;              /* E560 / E517 */
-    }
+    if (sim == DEMO_SIM_WARNING) out->error_code = 255;                     /* W255 */
+    else if (sim == DEMO_SIM_FAULT)
+        out->error_code = app_config_is_heater_diesel() ? 560 : 517;        /* E560 / E517 */
 }
 
 bool truma_lin_effective_room(uint8_t *temp)

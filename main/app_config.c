@@ -188,3 +188,8 @@ bool app_config_is_demo_mode(void)
 {
     return s_cfg.demo_mode;
 }
+
+bool app_config_is_heater_diesel(void)
+{
+    return s_cfg.heater_diesel;
+}
