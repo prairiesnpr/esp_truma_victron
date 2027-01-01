@@ -161,7 +161,7 @@ Toggle it in the web UI under **Settings & Clock** (or via `POST /api/config` wi
 
 ## Fairy lights
 
-This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The GX shows **Fairy Lights**, **Fairy Lights Christmas** and **Fairy Lights Color**. The `master` branch does not include this.
+This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The GX shows **Fairy Lights**, **Fairy Lights Christmas** and **Fairy Lights Color**. The `master` branch does not include this. In D-Bus mode, the lights are a separate **Fairy Lights** device and group, with an RGB color wheel and a **Christmas** toggle.
 
 The bridge finds the lights by Bluetooth name (ISP-, IDL- or ULK-). To pick one set, enter its MAC or name in the web UI. Leave that blank to use the first match.
 

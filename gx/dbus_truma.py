@@ -91,13 +91,13 @@ class TrumaDbusDriver:
     def __init__(self, bus):
         self.bus = bus
         self.online = None
-        self.has_fairy = False
+        self.fairy_sw = None
         self.last_room_target = 20
         self.last_heat_step = 1
         self.last_water_step = 1
         self.last_status = {}
 
-        self.sw = self._create_switch_service(with_fairy=False)
+        self.sw = self._create_switch_service()
         self.temp_room = self._create_temp_service(
             "com.victronenergy.temperature.truma_room", 101, "Truma Room", 3
         )
@@ -150,7 +150,7 @@ class TrumaDbusDriver:
         svc.add_path(f"{p}/Settings/DigitalInputMode", 0)
         return p
 
-    def _create_switch_service(self, with_fairy=False):
+    def _create_switch_service(self):
         svc = VeDbusService("com.victronenergy.switch.truma", bus=dbus.SystemBus(private=True), register=False)
         svc.add_path("/Mgmt/ProcessName", "dbus_truma.py")
         svc.add_path("/Mgmt/ProcessVersion", "1.0")
@@ -197,33 +197,41 @@ class TrumaDbusDriver:
         p = self._add_switch_common(svc, "vent", "Vent", 1, 1 << 1)
         svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_vent_state)
 
-        # 6. Fairy lights (added when bridge reports has_fairy_lights)
-        if with_fairy:
-            p = self._add_switch_common(svc, "fairy_lights", "Fairy Lights", 11, 1 << 11)
-            svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_state)
-            svc.add_path(
-                f"{p}/LightControls",
-                [35, 60, 100, 0, 0],
-                writeable=True,
-                onchangecallback=self._on_fairy_color,
-            )
-
-            p = self._add_switch_common(svc, "fairy_christmas", "Fairy Lights Christmas", 1, 1 << 1)
-            svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_xmas)
-
         # Read-only status indicators (GenericInput)
         self._add_generic_input(svc, "status", "Heater Status", "State", STATUS_LABELS)
         self._add_generic_input(svc, "burner", "Active Burner", "Source", BURNER_LABELS)
         self._add_generic_input(svc, "error", "Heater Error", "Fault", ERROR_LABELS)
 
         svc.register()
-        self.has_fairy = with_fairy
         return svc
 
-    def _rebuild_for_fairy(self):
-        LOG.info("Bridge reports fairy lights; adding Fairy Lights controls")
-        self.sw.__del__()
-        self.sw = self._create_switch_service(with_fairy=True)
+    def _create_fairy_service(self):
+        LOG.info("Bridge reports fairy lights; adding separate Fairy Lights device")
+        svc = VeDbusService("com.victronenergy.switch.fairy_lights", bus=dbus.SystemBus(private=True), register=False)
+        svc.add_path("/Mgmt/ProcessName", "dbus_truma.py")
+        svc.add_path("/Mgmt/ProcessVersion", "1.0")
+        svc.add_path("/Mgmt/Connection", BRIDGE_URL)
+        svc.add_path("/DeviceInstance", 103)
+        svc.add_path("/ProductId", 0xFFFF)
+        svc.add_path("/ProductName", "Fairy Lights")
+        svc.add_path("/CustomName", "Fairy Lights", writeable=True)
+        svc.add_path("/FirmwareVersion", "")
+        svc.add_path("/Connected", 0)
+        svc.add_path("/State", 0x100)
+
+        p = self._add_switch_common(svc, "fairy_lights", "Fairy Lights", 11, 1 << 11, group="Fairy Lights")
+        svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_state)
+        svc.add_path(
+            f"{p}/LightControls",
+            [35, 60, 100, 0, 0],
+            writeable=True,
+            onchangecallback=self._on_fairy_color,
+        )
+
+        p = self._add_switch_common(svc, "fairy_christmas", "Christmas", 1, 1 << 1, group="Fairy Lights")
+        svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_xmas)
+        svc.register()
+        return svc
 
     def _http_get(self, path):
         req = urllib.request.Request(f"{BRIDGE_URL}{path}", method="GET")
@@ -310,9 +318,10 @@ class TrumaDbusDriver:
         self.sw["/Connected"] = 0
         for ch in ("heat", "room_setpoint", "water", "power", "vent"):
             self.sw[f"/SwitchableOutput/{ch}/Status"] = STATUS_DISABLED
-        if self.has_fairy:
-            self.sw["/SwitchableOutput/fairy_lights/Status"] = STATUS_DISABLED
-            self.sw["/SwitchableOutput/fairy_christmas/Status"] = STATUS_DISABLED
+        if self.fairy_sw is not None:
+            self.fairy_sw["/Connected"] = 0
+            self.fairy_sw["/SwitchableOutput/fairy_lights/Status"] = STATUS_DISABLED
+            self.fairy_sw["/SwitchableOutput/fairy_christmas/Status"] = STATUS_DISABLED
         self.sw["/GenericInput/status/Value"] = 5  # Offline
         self.sw["/GenericInput/burner/Value"] = 0
         self.sw["/GenericInput/error/Value"] = 0
@@ -331,8 +340,8 @@ class TrumaDbusDriver:
             LOG.info("Bridge at %s online (fw=%s, demo=%s)", BRIDGE_URL, st.get("fw", "?"), st.get("demo_mode", False))
             self.online = True
 
-        if (st.get("has_fairy_lights") or "fairy" in st) and not self.has_fairy:
-            self._rebuild_for_fairy()
+        if (st.get("has_fairy_lights") or "fairy" in st) and self.fairy_sw is None:
+            self.fairy_sw = self._create_fairy_service()
 
         self.last_status = st
         demo = bool(st.get("demo_mode", False))
@@ -430,18 +439,20 @@ class TrumaDbusDriver:
         self.sw["/State"] = 0x103 if err else 0x100
         self.sw["/Alarms/HeaterError"] = 2 if err else 0
 
-        if self.has_fairy:
+        if self.fairy_sw is not None:
+            self.fairy_sw["/Connected"] = 1
+            self.fairy_sw["/FirmwareVersion"] = str(st.get("fw", ""))
             fairy = st.get("fairy") or {}
-            self.sw["/SwitchableOutput/fairy_lights/State"] = 1 if fairy.get("on") else 0
-            self.sw["/SwitchableOutput/fairy_lights/LightControls"] = rgb_to_light_controls(
+            self.fairy_sw["/SwitchableOutput/fairy_lights/State"] = 1 if fairy.get("on") else 0
+            self.fairy_sw["/SwitchableOutput/fairy_lights/LightControls"] = rgb_to_light_controls(
                 fairy.get("r", 255),
                 fairy.get("g", 180),
                 fairy.get("b", 100),
                 fairy.get("brightness", 100),
             )
-            self.sw["/SwitchableOutput/fairy_lights/Status"] = STATUS_ON
-            self.sw["/SwitchableOutput/fairy_christmas/State"] = 1 if fairy.get("christmas") else 0
-            self.sw["/SwitchableOutput/fairy_christmas/Status"] = STATUS_ON
+            self.fairy_sw["/SwitchableOutput/fairy_lights/Status"] = STATUS_ON
+            self.fairy_sw["/SwitchableOutput/fairy_christmas/State"] = 1 if fairy.get("christmas") else 0
+            self.fairy_sw["/SwitchableOutput/fairy_christmas/Status"] = STATUS_ON
 
         # Temperature services
         self.temp_room["/Connected"] = 1
