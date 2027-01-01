@@ -162,7 +162,7 @@ Diagnostics: `http://172.26.26.1/diag`
 
 ## Notifications
 
-Both modes show active notifications and a recent-events history in the bridge web UI. In D-Bus mode they also appear in the GX Notifications panel; in Shelly mode only the bridge web UI shows these text notifications.
+Both modes show active notifications and a recent-events history in the bridge web UI. In D-Bus mode they also appear in the GX Notifications panel (linked to the existing Truma Room temperature service, because Venus does not track switch services for notifications); in Shelly mode only the bridge web UI shows these text notifications.
 
 | Level | Notifications |
 |---|---|
