@@ -425,6 +425,8 @@ static void handle_status_download(const uint8_t *buf, size_t len)
         uint16_t raw_cur_water = read_u16_le(payload + 12);
         uint16_t raw_cur_room  = read_u16_le(payload + 14);
         uint8_t  op_status     = payload[16];
+        /* 0x33 bytes 17-18 are a numeric code only; W/E class is determined
+         * from the Truma fault table in notifications.c. */
         uint16_t err_code      = (uint16_t)payload[18] * 100U + payload[17];
 
         float cur_room = 0.0f, cur_water = 0.0f, tgt_room_f = 0.0f;
@@ -821,6 +823,7 @@ static void heater_confirm_tick(void)
 
 /* ---------------------------------------------------------------- demo mode */
 static bool s_demo_active = false;
+static volatile int s_demo_simulation = 0;
 static int64_t s_demo_last_tick_ms = 0;
 
 static void demo_update_op_status_locked(void)
@@ -846,6 +849,7 @@ static bool demo_step(void)
     int64_t now = esp_timer_get_time() / 1000;
 
     if (!want_demo) {
+        s_demo_simulation = 0;
         if (s_demo_active) {
             s_demo_active = false;
             xSemaphoreTake(s_mtx, portMAX_DELAY);
@@ -1205,12 +1209,48 @@ esp_err_t truma_lin_start(truma_state_cb_t on_change)
     return ESP_OK;
 }
 
+
+esp_err_t truma_lin_set_demo_simulation(int mode)
+{
+    if (mode < DEMO_SIM_NONE || mode > DEMO_SIM_LINK) return ESP_ERR_INVALID_ARG;
+    if (mode != DEMO_SIM_NONE && !app_config_is_demo_mode()) return ESP_ERR_INVALID_STATE;
+    s_demo_simulation = mode;
+    return ESP_OK;
+}
+
+int truma_lin_demo_simulation(void)
+{
+    return app_config_is_demo_mode() ? s_demo_simulation : 0;
+}
+
 void truma_lin_get_state(truma_state_t *out)
 {
     if (!out) return;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     *out = s_state;
     xSemaphoreGive(s_mtx);
+    int sim = truma_lin_demo_simulation();
+    if (sim == DEMO_SIM_WARNING || sim == DEMO_SIM_FAULT) {
+        app_config_t cfg;
+        app_config_get(&cfg);
+        if (sim == DEMO_SIM_WARNING) out->error_code = 255;                 /* W255 */
+        else out->error_code = cfg.heater_diesel ? 560 : 517;              /* E560 / E517 */
+    }
+}
+
+bool truma_lin_effective_room(uint8_t *temp)
+{
+    bool ok = false;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (s_want_heater.pending && s_want_heater.seeded) {
+        *temp = s_want_heater.target_temp_room_c;
+        ok = true;
+    } else if (s_state.has_status) {
+        *temp = s_state.target_temp_room_c;
+        ok = true;
+    }
+    xSemaphoreGive(s_mtx);
+    return ok;
 }
 
 static void seed_want_heater_locked(void)
@@ -1245,9 +1285,11 @@ static void note_want_change_locked(uint8_t bits)
 
 esp_err_t truma_lin_set_room_heat(bool on, uint8_t target_c, uint8_t fan_mode)
 {
+    uint8_t remember = 0;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     seed_want_heater_locked();
     if (!on || target_c < 5) {
+        if (s_want_heater.seeded) remember = s_want_heater.target_temp_room_c;
         s_want_heater.target_temp_room_c = 0;
         s_want_heater.heating_mode = TRUMA_FAN_OFF;
     } else {
@@ -1259,6 +1301,7 @@ esp_err_t truma_lin_set_room_heat(bool on, uint8_t target_c, uint8_t fan_mode)
     s_want_heater.pending = true;
     s_state.heater_update_pending = true;
     xSemaphoreGive(s_mtx);
+    if (remember >= 5 && remember <= 30) app_config_set_last_room_target(remember);
     diag_record("Room heat %s %uC fan %u", on ? "on" : "off", (unsigned)(on ? target_c : 0), (unsigned)(on ? fan_mode : 0));
     event_log_add("CMD", "Room heat -> %s (%uC, fan=%u)", on ? "ON" : "OFF",
                   on ? target_c : 0, on ? fan_mode : 0);
@@ -1302,8 +1345,10 @@ esp_err_t truma_lin_set_fan_mode(truma_fan_mode_t fan_mode)
 
 esp_err_t truma_lin_set_vent(bool on, uint8_t fan_mode)
 {
+    uint8_t remember = 0;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     seed_want_heater_locked();
+    if (s_want_heater.seeded) remember = s_want_heater.target_temp_room_c;
     s_want_heater.target_temp_room_c = 0;
     s_want_heater.heating_mode = !on ? TRUMA_FAN_OFF
                               : (fan_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
@@ -1311,6 +1356,7 @@ esp_err_t truma_lin_set_vent(bool on, uint8_t fan_mode)
     s_want_heater.pending = true;
     s_state.heater_update_pending = true;
     xSemaphoreGive(s_mtx);
+    if (remember >= 5 && remember <= 30) app_config_set_last_room_target(remember);
     diag_record("Vent %s", on ? "on" : "off");
     event_log_add("CMD", "Vent -> %s (fan=%u)", on ? "ON" : "OFF", on ? fan_mode : 0);
     notify_state_change();

@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 #include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -32,6 +33,10 @@ static void set_defaults(app_config_t *c)
     c->clock_sync_enable = true;
     c->gx_mode = GX_MODE_SHELLY;
     c->demo_mode = false;
+    c->freeze_risk_c = 5.0f;
+    c->freezing_c = 0.0f;
+    c->heater_diesel = false;
+    c->notify_mask = 0xFF;
     strlcpy(c->tz_posix, CONFIG_BRIDGE_DEFAULT_TZ, sizeof(c->tz_posix));
 }
 
@@ -65,6 +70,13 @@ esp_err_t app_config_init(void)
         if (nvs_get_u8(h, "demo_mode", &u8) == ESP_OK) {
             s_cfg.demo_mode = (u8 != 0);
         }
+        int32_t ti;
+        if (nvs_get_i32(h, "freeze_risk", &ti) == ESP_OK && ti >= -2000 && ti <= 2000)
+            s_cfg.freeze_risk_c = ti / 100.0f;
+        if (nvs_get_i32(h, "freezing", &ti) == ESP_OK && ti >= -3000 && ti <= 2000)
+            s_cfg.freezing_c = ti / 100.0f;
+        if (nvs_get_u8(h, "diesel", &u8) == ESP_OK) s_cfg.heater_diesel = (u8 != 0);
+        if (nvs_get_u8(h, "notify_mask", &u8) == ESP_OK) s_cfg.notify_mask = u8;
         size_t len = sizeof(s_cfg.tz_posix);
         nvs_get_str(h, "tz", s_cfg.tz_posix, &len);
         len = sizeof(s_cfg.wifi_ssid);
@@ -120,6 +132,10 @@ esp_err_t app_config_save(const app_config_t *cfg)
     nvs_set_u8(h, "clk_sync", c.clock_sync_enable ? 1 : 0);
     nvs_set_u8(h, "gx_mode", c.gx_mode);
     nvs_set_u8(h, "demo_mode", c.demo_mode ? 1 : 0);
+    nvs_set_i32(h, "freeze_risk", (int32_t)lroundf(c.freeze_risk_c * 100.0f));
+    nvs_set_i32(h, "freezing", (int32_t)lroundf(c.freezing_c * 100.0f));
+    nvs_set_u8(h, "diesel", c.heater_diesel ? 1 : 0);
+    nvs_set_u8(h, "notify_mask", (uint8_t)c.notify_mask);
     nvs_set_str(h, "tz", c.tz_posix);
     nvs_set_str(h, "ssid", c.wifi_ssid);
     nvs_set_str(h, "pass", c.wifi_pass);

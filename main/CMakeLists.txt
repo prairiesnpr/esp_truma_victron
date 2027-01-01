@@ -9,6 +9,7 @@ set(bridge_srcs
     "diagnostics.c"
     "crash_log.c"
     "storage_sleep.c"
+    "notifications.c"
 )
 
 set(bridge_reqs
