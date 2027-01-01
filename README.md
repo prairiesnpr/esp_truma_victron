@@ -11,7 +11,7 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 - Notifications with translated Truma warning and fault codes
 - CP Plus clock sync, 12-hour or 24-hour
 - Web UI for all settings, diagnostics page and OTA updates
-- Optional native Venus OS D-Bus driver (stepped switches, Power dropdown, native Room Setpoint, read-only status)
+- Optional native Venus OS D-Bus driver (Heat, Water and Power dropdowns, native Room Setpoint, read-only status)
 - Storage sleep while the CP Plus is off
 - Demo mode to simulate a live heater without LIN
 - iDeal LED Bluetooth fairy lights (on/off, color, brightness, Christmas mode)
@@ -118,7 +118,7 @@ The room and water temperature sensors need Venus OS v3.90 or newer.
 Choose **Shelly** (default) or **D-Bus** in the web UI under **Settings & Clock**:
 
 - **Shelly (default):** nothing is installed on the GX. Controls appear as Shelly switches.
-- **D-Bus (optional):** turns off the Shelly RPC endpoints and mDNS so there are no duplicate controls, and uses a small Python service in `/data/truma-victron-dbus/` on the GX. Gives you stepped switches for Heat (Eco / High) and Water (Eco / Hot / Boost), a Power Source dropdown (Gas / Mix / Electric), a native Room Setpoint slider showing live room temperature, read-only status indicators, and native Room/Water temperature sensors.
+- **D-Bus (optional):** turns off the Shelly RPC endpoints and mDNS so there are no duplicate controls, and uses a small Python service in `/data/truma-victron-dbus/` on the GX. Gives you dropdowns for Heat (Off / Eco / High), Water (Off / Eco / Hot / Boost) and Power Source (Gas / Mix / Electric), a native Room Setpoint slider showing live room temperature, read-only status indicators, and native Room/Water temperature sensors.
 
 To install the D-Bus driver on the GX over SSH (persists in `/data` via `/data/rc.local`):
 
@@ -134,15 +134,12 @@ wget -qO- http://172.26.26.1/gx/uninstall.sh | sh
 
 The web UI shows both commands with copy buttons when D-Bus mode is selected. When switching back to Shelly mode, uninstall the D-Bus driver to avoid duplicate controls. Because the Venus OS v3.90 switch API is still evolving, a future Venus update may require a driver update.
 
-D-Bus controls appear in these groups, in the order Venus OS shows them (alphabetical):
+Venus OS sorts groups and controls alphabetically, so Fairy Lights appears before Truma. The numbers before the Truma control names set their order. Heat, Water and Power Source are dropdowns.
 
 | Group | Controls |
 |---|---|
 | **Fairy Lights** (separate device) | Fairy Lights (on/off, RGB color wheel, brightness), Preset: Christmas |
-| **Truma Heat** | Heat (Off / Eco / High), Room Setpoint, Vent |
-| **Truma Power** | Power Source, Running Burner |
-| **Truma Status** | Heater Status |
-| **Truma Water** | Water (Off / Eco / Hot / Boost) |
+| **Truma** | 1 Heat (Off / Eco / High), 2 Room Setpoint, 3 Vent, 4 Water (Off / Eco / Hot / Boost), 5 Power Source, 6 Active Burner, 7 Status, 8 Error |
 
 Room heat turns off only when explicitly switched off; the last setpoint is remembered and restored when heat is turned back on. Run the install command again after a firmware update to update the driver already installed on the GX.
 
@@ -158,7 +155,7 @@ ssh -L 8080:172.26.26.1:80 root@<gx-ip>
 
 and open `http://localhost:8080/`.
 
-All bridge settings are saved from the web UI; no manual HTTP requests are needed. This includes GX mode, storage sleep, Demo mode, temperature unit (°C or °F), clock format, timezone, clock sync, power settings, fairy lights pairing, and notification settings. The UI groups controls into Truma Heat, Truma Water, Truma Power, Truma Status and Fairy Lights.
+All bridge settings are saved from the web UI; no manual HTTP requests are needed. This includes GX mode, storage sleep, Demo mode, temperature unit (°C or °F), clock format, timezone, clock sync, power settings, fairy lights pairing, and notification settings. The UI shows Fairy Lights first, followed by one Truma group in the same order.
 
 Diagnostics: `http://172.26.26.1/diag`
 
@@ -188,7 +185,7 @@ Toggle it in the web UI under **Settings & Clock** and click **Save Settings**. 
 
 ## Fairy lights
 
-This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The GX shows **Fairy Lights**, **Fairy Lights Christmas** and **Fairy Lights Color**. The `master` branch does not include this. In D-Bus mode, the lights are a separate **Fairy Lights** device and group, with an RGB color wheel and a **Preset: Christmas** toggle.
+This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The `master` branch does not include this. In D-Bus mode, the lights are a separate **Fairy Lights** device and group, with an RGB color wheel and a **Preset: Christmas** toggle.
 
 The bridge finds the lights by Bluetooth name (ISP-, IDL- or ULK-). To pick one set, enter its MAC or name in the web UI. Leave that blank to use the first match.
 
