@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
@@ -108,6 +109,40 @@ static esp_err_t api(httpd_req_t *req)
     const esp_partition_t *boot = esp_ota_get_boot_partition();
     cJSON_AddStringToObject(sys, "ota_running_partition", running ? running->label : "unknown");
     cJSON_AddStringToObject(sys, "ota_boot_partition", boot ? boot->label : "unknown");
+
+    cJSON *stacks = cJSON_AddObjectToObject(root, "Task stacks (minimum free bytes)");
+    static const struct {
+        const char *name;
+        unsigned size;
+    } task_list[] = {
+        {"status_clk", 6144},
+        {"truma_lin", 4096},
+        {"notifications", 6144},
+        {"shelly_notify", 4096},
+        {"storage_sleep", 4096},
+#if CONFIG_BRIDGE_NET_USB_NIC
+        {"usb_nic", 3072},
+#endif
+#if CONFIG_BRIDGE_NET_WIFI
+        {"wifi_mgr", 4096},
+#endif
+#if CONFIG_BRIDGE_ENABLE_IDEALLED
+        {"idealled", 4096},
+        {"led_save", 3072},
+        {"nimble_host", CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE},
+#endif
+        {"httpd", 8192},
+        {"tiT", CONFIG_LWIP_TCPIP_TASK_STACK_SIZE},
+    };
+    for (size_t i = 0; i < sizeof(task_list) / sizeof(task_list[0]); i++) {
+        TaskHandle_t h = xTaskGetHandle(task_list[i].name);
+        if (!h) continue;
+        unsigned free_min = (unsigned)uxTaskGetStackHighWaterMark(h) * sizeof(StackType_t);
+        char value[80];
+        snprintf(value, sizeof(value), "%u free of %u (peak used %u)", free_min, task_list[i].size,
+                 task_list[i].size > free_min ? task_list[i].size - free_min : 0);
+        cJSON_AddStringToObject(stacks, task_list[i].name, value);
+    }
 
     cJSON *slp = cJSON_AddObjectToObject(root, "Storage sleep");
     storage_sleep_add_json(slp);

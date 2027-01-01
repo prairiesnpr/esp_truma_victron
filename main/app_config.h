@@ -41,3 +41,4 @@ const char *app_config_elec_mode_name(uint8_t mode);
 const char *app_config_gx_mode_name(uint8_t mode);
 bool app_config_is_dbus_mode(void);
 bool app_config_is_demo_mode(void);
+bool app_config_is_heater_diesel(void);
