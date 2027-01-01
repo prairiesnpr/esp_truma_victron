@@ -179,7 +179,8 @@ class VenusNotifications:
     """Venus does not monitor alarms on switch services. Use its platform
     notification API, which supports info, warning and alarm text."""
 
-    SERVICE = "com.victronenergy.switch.truma"
+    # Venus platform tracks temperature services, but not switch services.
+    SERVICE = "com.victronenergy.temperature.truma_room"
     PREFIX = "/truma/"
 
     def __init__(self):
