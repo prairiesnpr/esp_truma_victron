@@ -23,6 +23,7 @@
 #include "event_log.h"
 #include "app_config.h"
 #include "storage_sleep.h"
+#include "notifications.h"
 #include "net_mgr.h"
 #include "truma_lin.h"
 #include "shelly_rpc.h"
@@ -72,7 +73,7 @@ static bool wait_socket(int fd, bool writing, int64_t deadline)
     }
 }
 
-static bool fetch_cerbo_http_time(time_t *out)
+__attribute__((noinline)) static bool fetch_cerbo_http_time_buf(time_t *out, char *buf, size_t buf_size)
 {
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) return false;
@@ -99,10 +100,9 @@ static bool fetch_cerbo_http_time(time_t *out)
         bool sent = wait_socket(fd, true, deadline) &&
                     send(fd, req, sizeof(req) - 1, MSG_DONTWAIT) == (int)sizeof(req) - 1;
         if (sent) {
-            char buf[1024];
             int total = 0;
-            while (total < (int)sizeof(buf) - 1 && wait_socket(fd, false, deadline)) {
-                int n = recv(fd, buf + total, sizeof(buf) - 1 - total, MSG_DONTWAIT);
+            while (total < (int)buf_size - 1 && wait_socket(fd, false, deadline)) {
+                int n = recv(fd, buf + total, buf_size - 1 - total, MSG_DONTWAIT);
                 if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR)) continue;
                 if (n <= 0) break;
                 total += n;
@@ -132,6 +132,17 @@ static bool fetch_cerbo_http_time(time_t *out)
         }
     }
     close(fd);
+    return ok;
+}
+
+static bool fetch_cerbo_http_time(time_t *out)
+{
+    /* Keep the 1 KB response buffer off the task stack. */
+    const size_t size = 1024;
+    char *buf = calloc(1, size);
+    if (!buf) return false;
+    bool ok = fetch_cerbo_http_time_buf(out, buf, size);
+    free(buf);
     return ok;
 }
 #endif
@@ -232,13 +243,14 @@ void app_main(void)
     storage_sleep_boot_init();
     board_hw_init();
     app_config_init();
+    notifications_init();
 
     event_log_add("SYS", "Truma-Victron Bridge starting (%s)", board_hw_name());
 
     ESP_ERROR_CHECK(net_mgr_start());
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
-    hcfg.max_uri_handlers = 24;
+    hcfg.max_uri_handlers = 32;
     hcfg.uri_match_fn = httpd_uri_match_wildcard;
     hcfg.stack_size = 8192;
     hcfg.lru_purge_enable = true;
@@ -253,7 +265,8 @@ void app_main(void)
     ESP_ERROR_CHECK(idealled_ble_start(on_idealled_state_change));
 #endif
 
-    xTaskCreate(status_and_clock_task, "status_clk", 3072, NULL, 2, NULL);
+    xTaskCreate(status_and_clock_task, "status_clk", 6144, NULL, 2, NULL);
+    notifications_start();
     storage_sleep_start();
     ESP_LOGI(TAG, "Bridge startup complete.");
 }

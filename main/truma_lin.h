@@ -67,6 +67,19 @@ typedef struct {
 
 typedef void (*truma_state_cb_t)(const truma_state_t *state);
 
+enum {
+    DEMO_SIM_NONE = 0,
+    DEMO_SIM_WARNING = 1,
+    DEMO_SIM_FAULT = 2,
+    DEMO_SIM_FREEZE_RISK = 3,
+    DEMO_SIM_FREEZING = 4,
+    DEMO_SIM_LINK = 5,
+    DEMO_SIM_ROOM = 6
+};
+esp_err_t truma_lin_set_demo_simulation(int mode);
+int truma_lin_demo_simulation(void);
+bool truma_lin_effective_room(uint8_t *temp);
+
 esp_err_t truma_lin_start(truma_state_cb_t on_change);
 void truma_lin_get_state(truma_state_t *out);
 

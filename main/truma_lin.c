@@ -425,6 +425,8 @@ static void handle_status_download(const uint8_t *buf, size_t len)
         uint16_t raw_cur_water = read_u16_le(payload + 12);
         uint16_t raw_cur_room  = read_u16_le(payload + 14);
         uint8_t  op_status     = payload[16];
+        /* 0x33 bytes 17-18 are a numeric code only; W/E class is determined
+         * from the Truma fault table in notifications.c. */
         uint16_t err_code      = (uint16_t)payload[18] * 100U + payload[17];
 
         float cur_room = 0.0f, cur_water = 0.0f, tgt_room_f = 0.0f;
@@ -818,6 +820,158 @@ static void heater_confirm_tick(void)
     if (failed) event_log_add("LIN", "Heater update failed: 0x33 did not reflect it after retries");
 }
 
+
+/* ---------------------------------------------------------------- demo mode */
+static bool s_demo_active = false;
+static volatile int s_demo_simulation = 0;
+static int64_t s_demo_last_tick_ms = 0;
+
+static void demo_update_op_status_locked(void)
+{
+    float wtgt = (s_state.target_temp_water_c == TRUMA_WATER_ECO) ? 40.0f
+               : (s_state.target_temp_water_c == TRUMA_WATER_HOT ||
+                  s_state.target_temp_water_c == TRUMA_WATER_BOOST) ? 60.0f : 0.0f;
+    bool need_room = (s_state.target_temp_room_c >= 5 &&
+                      s_state.current_temp_room_c < (float)s_state.target_temp_room_c);
+    bool need_water = (wtgt > 0.0f && s_state.current_temp_water_c < wtgt);
+    if (need_room || need_water) {
+        s_state.operating_status = 5;
+    } else if (s_state.target_temp_room_c >= 5 || wtgt > 0.0f || s_state.heating_mode != TRUMA_FAN_OFF) {
+        s_state.operating_status = 2;
+    } else {
+        s_state.operating_status = 0;
+    }
+}
+
+static bool demo_step(void)
+{
+    bool want_demo = app_config_is_demo_mode();
+    int64_t now = esp_timer_get_time() / 1000;
+
+    if (!want_demo) {
+        s_demo_simulation = 0;
+        if (s_demo_active) {
+            s_demo_active = false;
+            xSemaphoreTake(s_mtx, portMAX_DELAY);
+            memset(&s_state, 0, sizeof(s_state));
+            s_want_heater.pending = false;
+            s_want_clock.pending = false;
+            xSemaphoreGive(s_mtx);
+            uart_flush_input(LIN_UART_NUM);
+            xQueueReset(s_uart_queue);
+            event_log_add("DEMO", "Demo mode disabled; returning to live LIN");
+            notify_state_change();
+        }
+        return false;
+    }
+
+    bool notify = false;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (!s_demo_active) {
+        app_config_t cfg;
+        app_config_get(&cfg);
+        s_demo_active = true;
+        s_demo_last_tick_ms = now;
+        memset(&s_state, 0, sizeof(s_state));
+        s_state.lin_alive = true;
+        s_state.cp_plus_registered = true;
+        s_state.has_status = true;
+        s_state.has_clock = true;
+        s_state.room_temp_valid = true;
+        s_state.current_temp_room_c = 18.5f;
+        s_state.water_temp_valid = true;
+        s_state.current_temp_water_c = 28.0f;
+        s_state.voltage_valid = true;
+        s_state.supply_voltage_v = 13.2f;
+        s_state.target_temp_room_c = cfg.last_room_target_c >= 5 ? cfg.last_room_target_c : 20;
+        s_state.heating_mode = TRUMA_FAN_ECO;
+        s_state.target_temp_water_c = TRUMA_WATER_ECO;
+        s_state.energy_mix = TRUMA_MIX_GAS;
+        s_state.el_power_level_w = 0;
+        s_state.error_code = 0;
+        s_state.last_rx_ms = now;
+        s_want_heater.pending = false;
+        s_want_clock.pending = false;
+        demo_update_op_status_locked();
+        notify = true;
+        xSemaphoreGive(s_mtx);
+        event_log_add("DEMO", "Demo mode enabled (simulated Truma Combi, LIN paused)");
+        notify_state_change();
+        return true;
+    }
+
+    if (s_want_heater.pending) {
+        s_state.target_temp_room_c  = s_want_heater.target_temp_room_c;
+        s_state.heating_mode        = s_want_heater.heating_mode;
+        s_state.target_temp_water_c = s_want_heater.target_temp_water_c;
+        s_state.energy_mix          = s_want_heater.energy_mix;
+        s_state.el_power_level_w    = s_want_heater.el_power_level_w;
+        s_want_heater.pending = false;
+        s_state.heater_update_pending = false;
+        demo_update_op_status_locked();
+        notify = true;
+    }
+    if (s_want_clock.pending) {
+        s_state.clock_hour = s_want_clock.hour;
+        s_state.clock_min  = s_want_clock.minute;
+        s_state.clock_sec  = s_want_clock.second;
+        s_state.clock_mode = s_want_clock.mode;
+        s_want_clock.pending = false;
+        s_state.clock_update_pending = false;
+        notify = true;
+    }
+
+    if (now - s_demo_last_tick_ms >= 1000) {
+        s_demo_last_tick_ms = now;
+        s_state.last_rx_ms = now;
+        s_state.lin_alive = true;
+
+        float old_r = s_state.current_temp_room_c;
+        float old_w = s_state.current_temp_water_c;
+        uint8_t old_op = s_state.operating_status;
+
+        if (s_state.target_temp_room_c >= 5 && s_state.current_temp_room_c < (float)s_state.target_temp_room_c) {
+            float step = (s_state.heating_mode == TRUMA_FAN_HIGH) ? 0.25f : 0.15f;
+            s_state.current_temp_room_c += step;
+            if (s_state.current_temp_room_c > (float)s_state.target_temp_room_c)
+                s_state.current_temp_room_c = (float)s_state.target_temp_room_c;
+        } else if (s_state.current_temp_room_c > 16.0f) {
+            s_state.current_temp_room_c -= 0.03f;
+            if (s_state.current_temp_room_c < 16.0f) s_state.current_temp_room_c = 16.0f;
+        }
+
+        float wtgt = (s_state.target_temp_water_c == TRUMA_WATER_ECO) ? 40.0f
+                   : (s_state.target_temp_water_c == TRUMA_WATER_HOT ||
+                      s_state.target_temp_water_c == TRUMA_WATER_BOOST) ? 60.0f : 0.0f;
+        if (wtgt > 0.0f && s_state.current_temp_water_c < wtgt) {
+            float step = (s_state.target_temp_water_c == TRUMA_WATER_BOOST) ? 0.8f : 0.4f;
+            s_state.current_temp_water_c += step;
+            if (s_state.current_temp_water_c > wtgt) s_state.current_temp_water_c = wtgt;
+        } else if (s_state.current_temp_water_c > 22.0f) {
+            s_state.current_temp_water_c -= 0.03f;
+            if (s_state.current_temp_water_c < 22.0f) s_state.current_temp_water_c = 22.0f;
+        }
+
+        time_t tnow = time(NULL);
+        if (tnow > 1700000000) {
+            struct tm lt;
+            localtime_r(&tnow, &lt);
+            s_state.clock_hour = (uint8_t)lt.tm_hour;
+            s_state.clock_min  = (uint8_t)lt.tm_min;
+            s_state.clock_sec  = (uint8_t)lt.tm_sec;
+        }
+
+        demo_update_op_status_locked();
+        if (old_r != s_state.current_temp_room_c || old_w != s_state.current_temp_water_c ||
+            old_op != s_state.operating_status) {
+            notify = true;
+        }
+    }
+    xSemaphoreGive(s_mtx);
+    if (notify) notify_state_change();
+    return true;
+}
+
 static void lin_uart_task(void *arg)
 {
     (void)arg;
@@ -834,6 +988,12 @@ static void lin_uart_task(void *arg)
     if (wdt_err != ESP_OK) ESP_LOGW(TAG, "LIN watchdog subscribe: %s", esp_err_to_name(wdt_err));
     for (;;) {
         esp_task_wdt_reset();
+        if (demo_step()) {
+            uart_flush_input(LIN_UART_NUM);
+            xQueueReset(s_uart_queue);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         heater_confirm_tick();
         if (xQueueReceive(s_uart_queue, &ev, pdMS_TO_TICKS(500)) != pdTRUE) {
             /* Timeout: update lin_alive flag if bus went silent */
@@ -1049,12 +1209,45 @@ esp_err_t truma_lin_start(truma_state_cb_t on_change)
     return ESP_OK;
 }
 
+
+esp_err_t truma_lin_set_demo_simulation(int mode)
+{
+    if (mode < DEMO_SIM_NONE || mode > DEMO_SIM_ROOM) return ESP_ERR_INVALID_ARG;
+    if (mode != DEMO_SIM_NONE && !app_config_is_demo_mode()) return ESP_ERR_INVALID_STATE;
+    s_demo_simulation = mode;
+    return ESP_OK;
+}
+
+int truma_lin_demo_simulation(void)
+{
+    return app_config_is_demo_mode() ? s_demo_simulation : 0;
+}
+
 void truma_lin_get_state(truma_state_t *out)
 {
     if (!out) return;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     *out = s_state;
     xSemaphoreGive(s_mtx);
+    int sim = truma_lin_demo_simulation();
+    if (sim == DEMO_SIM_WARNING) out->error_code = 255;                     /* W255 */
+    else if (sim == DEMO_SIM_FAULT)
+        out->error_code = app_config_is_heater_diesel() ? 560 : 517;        /* E560 / E517 */
+}
+
+bool truma_lin_effective_room(uint8_t *temp)
+{
+    bool ok = false;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (s_want_heater.pending && s_want_heater.seeded) {
+        *temp = s_want_heater.target_temp_room_c;
+        ok = true;
+    } else if (s_state.has_status) {
+        *temp = s_state.target_temp_room_c;
+        ok = true;
+    }
+    xSemaphoreGive(s_mtx);
+    return ok;
 }
 
 static void seed_want_heater_locked(void)
@@ -1089,9 +1282,11 @@ static void note_want_change_locked(uint8_t bits)
 
 esp_err_t truma_lin_set_room_heat(bool on, uint8_t target_c, uint8_t fan_mode)
 {
+    uint8_t remember = 0;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     seed_want_heater_locked();
     if (!on || target_c < 5) {
+        if (s_want_heater.seeded) remember = s_want_heater.target_temp_room_c;
         s_want_heater.target_temp_room_c = 0;
         s_want_heater.heating_mode = TRUMA_FAN_OFF;
     } else {
@@ -1103,6 +1298,7 @@ esp_err_t truma_lin_set_room_heat(bool on, uint8_t target_c, uint8_t fan_mode)
     s_want_heater.pending = true;
     s_state.heater_update_pending = true;
     xSemaphoreGive(s_mtx);
+    if (remember >= 5 && remember <= 30) app_config_set_last_room_target(remember);
     diag_record("Room heat %s %uC fan %u", on ? "on" : "off", (unsigned)(on ? target_c : 0), (unsigned)(on ? fan_mode : 0));
     event_log_add("CMD", "Room heat -> %s (%uC, fan=%u)", on ? "ON" : "OFF",
                   on ? target_c : 0, on ? fan_mode : 0);
@@ -1146,8 +1342,10 @@ esp_err_t truma_lin_set_fan_mode(truma_fan_mode_t fan_mode)
 
 esp_err_t truma_lin_set_vent(bool on, uint8_t fan_mode)
 {
+    uint8_t remember = 0;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     seed_want_heater_locked();
+    if (s_want_heater.seeded) remember = s_want_heater.target_temp_room_c;
     s_want_heater.target_temp_room_c = 0;
     s_want_heater.heating_mode = !on ? TRUMA_FAN_OFF
                               : (fan_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
@@ -1155,6 +1353,7 @@ esp_err_t truma_lin_set_vent(bool on, uint8_t fan_mode)
     s_want_heater.pending = true;
     s_state.heater_update_pending = true;
     xSemaphoreGive(s_mtx);
+    if (remember >= 5 && remember <= 30) app_config_set_last_room_target(remember);
     diag_record("Vent %s", on ? "on" : "off");
     event_log_add("CMD", "Vent -> %s (fan=%u)", on ? "ON" : "OFF", on ? fan_mode : 0);
     notify_state_change();

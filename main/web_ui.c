@@ -7,6 +7,7 @@
 #include "truma_lin.h"
 #include "app_config.h"
 #include "storage_sleep.h"
+#include "notifications.h"
 #include "net_mgr.h"
 #include "shelly_rpc.h"
 #include "event_log.h"
@@ -31,6 +32,16 @@
 
 static const char *TAG = "web_ui";
 
+extern const char _binary_install_sh_start[] asm("_binary_install_sh_start");
+extern const char _binary_install_sh_end[]   asm("_binary_install_sh_end");
+extern const char _binary_uninstall_sh_start[] asm("_binary_uninstall_sh_start");
+extern const char _binary_uninstall_sh_end[]   asm("_binary_uninstall_sh_end");
+extern const char _binary_dbus_truma_py_start[] asm("_binary_dbus_truma_py_start");
+extern const char _binary_dbus_truma_py_end[]   asm("_binary_dbus_truma_py_end");
+extern const char _binary_service_run_sh_start[] asm("_binary_service_run_sh_start");
+extern const char _binary_service_run_sh_end[]   asm("_binary_service_run_sh_end");
+
+
 static const char INDEX_HTML[] =
 "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -44,30 +55,24 @@ static const char INDEX_HTML[] =
 "button{cursor:pointer}button.on{background:#2563eb;border-color:#60a5fa}button.warn{background:#991b1b;border-color:#f87171}"
 "input[type=range]{flex:1;padding:0}input[type=color]{padding:2px;height:36px;width:54px}"
 ".pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:.75rem;background:#374151}"
-".ok{background:#065f46}.bad{background:#7f1d1d}pre{background:#030712;padding:8px;border-radius:8px;font-size:.75rem;max-height:200px;overflow:auto;white-space:pre-wrap}"
-"</style></head><body>"
-"<h1>Truma Combi Bridge <span id='linPill' class='pill'>LIN ...</span></h1><a href='/diag' style='color:#93c5fd'>Diagnostics</a>"
+".ok{background:#065f46}.bad{background:#7f1d1d}.demo{background:#b45309;color:#fef3c7;font-weight:700}pre{background:#030712;padding:8px;border-radius:8px;font-size:.75rem;max-height:200px;overflow:auto;white-space:pre-wrap}"
+".note{border-left:4px solid #60a5fa;padding:6px 8px;margin:6px 0;background:#111827;border-radius:4px;overflow-wrap:anywhere}.note.warning{border-color:#fbbf24}.note.alarm{border-color:#f87171}.note .eventTime{color:#9ca3af;font-size:.8rem}</style></head><body>"
+"<h1>Truma Combi Bridge <span id='linPill' class='pill'>LIN ...</span> <span id='demoPill' class='pill demo' style='display:none'>DEMO</span></h1><a href='/diag' style='color:#93c5fd'>Diagnostics</a>"
 "<div class='grid'>"
 "<div class='card'><div class='lbl'>Room Temp</div><div class='val' id='rTemp'>--</div><div class='lbl' id='rTgt'>Target: --</div></div>"
 "<div class='card'><div class='lbl'>Water Temp</div><div class='val' id='wTemp'>--</div><div class='lbl' id='wTgt'>Mode: --</div></div>"
-"<div class='card'><div class='lbl'>Energy / Fan</div><div class='val' id='mixVal'>--</div><div class='lbl' id='fanVal'>Fan: --</div></div>"
-"<div class='card'><div class='lbl'>CP Plus / Clock</div><div class='val' id='clkVal'>--</div><div class='lbl' id='errVal'>Err: 0</div></div>"
 "</div>"
-"<h2>Truma Controls</h2><div class='card'>"
-"<div class='row'><button id='bHeat' onclick='toggleHeat()'>Heat: --</button>"
-"<button id='bFan' onclick='toggleFan()'>Fan: --</button>"
-"<button id='bElec' onclick='toggleElec()'>Energy: --</button></div>"
-"<div class='row'><span class='lbl'>Room Target:</span>"
-"<input type='range' id='rSlider' min='5' max='30' value='20' oninput='onSlider(this.value)' onchange='setRoom(this.value)'>"
-"<span id='rSVal'>20 C</span></div>"
-"<div class='row'><span class='lbl'>Water:</span>"
-"<button id='wOff' onclick='setWater(0)'>Off</button>"
-"<button id='wEco' onclick='setWater(40)'>Eco 40C</button>"
-"<button id='wHot' onclick='setWater(60)'>Hot 60C</button>"
-"<button id='wBst' onclick='setWater(200)'>Boost</button></div>"
+"<h2>Notifications</h2><div class='card'>"
+"<div id='notifications'>No active notifications</div>"
+"<details style='margin-top:8px'><summary>Recent notification events</summary><div id='notifHistory'></div></details>"
+"<div class='row' id='simRow' style='display:none;margin-bottom:0'><label><input type='checkbox' id='simErr' onchange='simulate()'> Simulate error</label>"
+"<select id='simChoice' onchange='if(document.getElementById(\"simErr\").checked)simulate()'>"
+"<option value='1'>Warning W255</option><option value='2' id='simFault'>Fault E517</option>"
+"<option value='3'>Freeze risk</option><option value='4'>Freezing</option><option value='5'>Heater link lost</option><option value='6'>Room not reaching setpoint (10 s)</option>"
+"</select></div>"
 "</div>"
 "<div id='fairySec'>"
-"<h2>Fairy Lights (iDeal LED BLE) <span id='ledPill' class='pill'>BLE ...</span></h2><div class='card'>"
+"<h2>Fairy Lights <span id='ledPill' class='pill'>BLE ...</span></h2><div class='card'>"
 "<div class='lbl' id='ledInfo'>Scanning...</div>"
 "<div class='row'><button id='bLedPwr' onclick='toggleLedPwr()'>Power: --</button>"
 "<button id='bLedXmas' onclick='toggleLedXmas()'>Christmas Mode</button>"
@@ -76,7 +81,38 @@ static const char INDEX_HTML[] =
 "<input type='range' id='ledBr' min='5' max='100' value='80' oninput='onLedBr(this.value)' onchange='setLedColor()'>"
 "<span id='ledBrVal'>80%</span></div>"
 "</div></div>"
+"<h2>Truma</h2><div class='card'>"
+"<div class='row'><label class='lbl' for='heatSel'>Heat</label>"
+"<select id='heatSel' onchange='setHeat(Number(this.value))'>"
+"<option value='0'>Off</option><option value='1'>Eco</option><option value='2'>High</option></select></div>"
+"<div class='row'><span class='lbl'>Room Setpoint:</span>"
+"<input type='range' id='rSlider' min='5' max='30' value='20' oninput='onSlider(this.value)' onchange='setRoom(this.value)'>"
+"<span id='rSVal'>20 C</span></div>"
+"<div class='row'><button id='bVent' onclick='if(st&&st.status)ctrl({vent:!st.status.vent})'>Vent: --</button></div>"
+"<div class='row'><label class='lbl' for='waterSel'>Water</label>"
+"<select id='waterSel' onchange='setWater(Number(this.value))'>"
+"<option value='0'>Off</option><option value='40' id='wEco'>Eco 40C</option>"
+"<option value='60' id='wHot'>Hot 60C</option><option value='200'>Boost</option></select></div>"
+"<div class='row'><span class='lbl'>Power Source:</span>"
+"<select id='powerSrc' onchange='ctrl({energy_source:Number(this.value)})'>"
+"<option value='0'>Gas</option><option value='1'>Mix 900W</option><option value='2'>Mix 1800W</option>"
+"<option value='3'>Elec 900W</option><option value='4'>Elec 1800W</option></select></div>"
+"<div class='val' id='heaterStatus'>--</div>"
+"</div>"
 "<h2>Settings &amp; Clock</h2><div class='card'>"
+"<div class='row'><span class='lbl'>GX Mode:</span>"
+"<select id='gxMode' onchange='toggleGxHelp()'><option value='shelly'>Shelly (default, no GX install)</option>"
+"<option value='dbus'>D-Bus (native GX controls)</option></select></div>"
+"<div id='dbusBox' style='display:none;background:#111827;border-radius:8px;padding:8px;margin:6px 0'>"
+"<div class='lbl' style='margin-bottom:4px'>Run on the GX over SSH to install native D-Bus controls:</div>"
+"<div class='row' style='margin:4px 0'><code id='cmdInst' style='font-size:.75rem;flex:1;word-break:break-all'>wget -qO- http://172.26.26.1/gx/install.sh | sh</code>"
+"<button type='button' onclick='copyCmd(&quot;cmdInst&quot;)'>Copy</button></div>"
+"<div class='lbl' style='margin-top:6px;margin-bottom:4px'>Uninstall:</div>"
+"<div class='row' style='margin:4px 0'><code id='cmdUninst' style='font-size:.75rem;flex:1;word-break:break-all'>wget -qO- http://172.26.26.1/gx/uninstall.sh | sh</code>"
+"<button type='button' onclick='copyCmd(&quot;cmdUninst&quot;)'>Copy</button></div>"
+"</div>"
+"<div class='row'><label><input type='checkbox' id='sleepEn'> Enable storage sleep (deep-sleep after 10 min silent LIN)</label></div>"
+"<div class='row'><label><input type='checkbox' id='demoMode'> Demo mode (simulate live Truma without LIN; suppresses sleep)</label></div>"
 "<div class='row'><span class='lbl'>Electric Switch Mode:</span>"
 "<select id='elecMode'><option value='0'>Mix 1 (900W)</option><option value='1'>Mix 2 (1800W)</option>"
 "<option value='2'>EL 1 (900W)</option><option value='3'>EL 2 (1800W)</option></select></div>"
@@ -90,6 +126,13 @@ static const char INDEX_HTML[] =
 "<input id='ledTgt' style='flex:1' placeholder='ISP-XXXXXX or AA:BB:...'></div>"
 "<div class='row' id='wifiRow'><span class='lbl'>WiFi SSID:</span><input id='ssid' style='width:120px'>"
 "<input id='pass' type='password' placeholder='Password' style='width:120px'></div>"
+"<h3 style='font-size:.95rem;margin:14px 0 6px'>Notification settings</h3>"
+"<div class='row'><span class='lbl'>Heater type:</span><select id='heaterType'><option value='gas'>Combi / Combi E (gas)</option><option value='diesel'>Combi D / Combi D E (diesel)</option></select></div>"
+"<div class='row'><span class='lbl'>Freeze risk below:</span><input type='number' step='0.1' id='freezeRisk' style='width:100px'><span class='thresholdUnit'></span></div>"
+"<div class='row'><span class='lbl'>Freezing below (room):</span><input type='number' step='0.1' id='freezing' style='width:100px'><span class='thresholdUnit'></span></div>"
+"<div class='row'><label class='lbl' for='roomTimeout'>Room not reaching setpoint after:</label><input type='number' min='1' max='1440' step='1' id='roomTimeout' style='width:100px'><span>minutes</span></div>"
+"<div class='row'><label class='lbl' for='roomTolerance'>Room setpoint tolerance:</label><input type='number' step='0.1' id='roomTolerance' style='width:100px'><span id='roomToleranceUnit'></span></div>"
+"<div id='notifyToggles'></div>"
 "<div class='row'><button onclick='saveCfg()'>Save Settings</button><span id='cfgMsg' class='lbl'></span></div>"
 "</div>"
 "<h2>System &amp; OTA</h2><div class='card'>"
@@ -111,25 +154,17 @@ static const char INDEX_HTML[] =
 "async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());return r.json();}"
 "function toHex(r,g,b){return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join('');}"
 "async function refresh(){try{"
-"st=await api('/api/status');if(st.temp_unit)applyUnit(st.temp_unit);if(st.target_room_c>=5&&st.target_room_c!==sliderC){sliderC=st.target_room_c;if(document.activeElement!==document.getElementById('rSlider'))showSlider();}"
+"st=await api('/api/status');if(st.temp_unit)applyUnit(st.temp_unit);const shownTarget=st.target_room_c>=5?st.target_room_c:(st.last_room_target_c||sliderC);if(shownTarget>=5&&shownTarget!==sliderC){sliderC=shownTarget;if(document.activeElement!==document.getElementById('rSlider'))showSlider();}"
 "const p=document.getElementById('linPill');"
-"p.textContent=st.lin_alive?(st.cp_plus_registered?'LIN OK':'LIN Init?'):'LIN Offline';"
+"p.textContent=st.demo_mode?'DEMO (Simulated)':(st.lin_alive?(st.cp_plus_registered?'LIN OK':'LIN Init?'):'LIN Offline');"
+"document.getElementById('demoPill').style.display=st.demo_mode?'inline-block':'none';"
 "p.className='pill '+(st.lin_alive&&st.cp_plus_registered?'ok':'bad');"
 "document.getElementById('rTemp').textContent=st.room_temp_valid?showTemp(st.room_temp_c,true):'--';"
 "document.getElementById('wTemp').textContent=st.water_temp_valid?showTemp(st.water_temp_c,true):'--';"
 "document.getElementById('rTgt').textContent='Target: '+(st.target_room_c>=5?showTemp(st.target_room_c,false):'Off');"
 "document.getElementById('wTgt').textContent='Mode: '+({0:'Off',40:'Eco',60:'Hot',200:'Boost'}[st.target_water_c]||st.target_water_c);"
-"document.getElementById('mixVal').textContent=({0:'None',1:'Gas',2:'Electric',3:'Mix'}[st.energy_mix]||'?')+(st.el_power_w?(' '+st.el_power_w+'W'):'');"
-"document.getElementById('fanVal').textContent='Fan: '+({0:'Off',1:'Eco',10:'High'}[st.heating_mode]||st.heating_mode);"
-"document.getElementById('clkVal').textContent=st.has_clock?(String(st.clock_h).padStart(2,'0')+':'+String(st.clock_m).padStart(2,'0')):'--:--';"
-"document.getElementById('errVal').textContent='Err: '+st.error_code+' | RX:'+st.rx_frames+' TX:'+st.tx_frames;"
-"const bh=document.getElementById('bHeat');bh.textContent='Heat: '+(st.target_room_c>=5?'ON':'OFF');bh.className=st.target_room_c>=5?'on':'';"
-"const bf=document.getElementById('bFan');bf.textContent='Fan: '+(st.heating_mode==10?'HIGH':'ECO');bf.className=st.heating_mode==10?'on':'';"
-"const be=document.getElementById('bElec');const isE=st.energy_mix==2||st.energy_mix==3;be.textContent='Energy: '+(isE?'ELEC/MIX':'GAS');be.className=isE?'on':'';"
-"document.getElementById('wOff').className=st.target_water_c==0?'on':'';"
-"document.getElementById('wEco').className=st.target_water_c==40?'on':'';"
-"document.getElementById('wHot').className=st.target_water_c==60?'on':'';"
-"document.getElementById('wBst').className=st.target_water_c==200?'on':'';"
+"const hs=document.getElementById('heatSel');if(document.activeElement!==hs)hs.value=String(st.target_room_c>=5?(st.heating_mode==10?2:1):0);"
+"const ws=document.getElementById('waterSel');if(document.activeElement!==ws)ws.value=String(st.target_water_c);"
 "if(st.fairy){"
 "const f=st.fairy;const lp=document.getElementById('ledPill');"
 "lp.textContent=f.ready?'BLE Ready':(f.connected?'BLE Settling':'BLE Scanning');"
@@ -138,12 +173,103 @@ static const char INDEX_HTML[] =
 "const bp=document.getElementById('bLedPwr');bp.textContent='Power: '+(f.on?'ON':'OFF');bp.className=f.on?'on':'';"
 "const bx=document.getElementById('bLedXmas');bx.className=(f.on&&f.christmas)?'on':'';"
 "}else{document.getElementById('fairySec').style.display='none';document.getElementById('ledTgtRow').style.display='none';}"
+"const bs=st.status||{};"
+"document.getElementById('bVent').textContent='Vent: '+(bs.vent?'ON':'OFF');"
+"document.getElementById('bVent').className=bs.vent?'on':'';"
+"const src=bs.on_gas&&bs.on_electric?': Gas + Electric':bs.on_gas?': Gas':bs.on_electric?': Electric':'';"
+"let heaterText;"
+"if((st.demo_mode&&Number(st.demo_simulation)===5)||((!st.lin_alive||!st.has_status)&&!st.demo_mode))heaterText='Link lost';"
+"else if(bs.error)heaterText='Error';"
+"else if(bs.heating)heaterText='Heating'+src;"
+"else if(bs.at_temp)heaterText='At Temp'+src;"
+"else if(bs.vent)heaterText='Venting'+src;"
+"else if(src)heaterText='Heating'+src;"
+"else if(st.target_room_c<5&&st.heating_mode==0&&st.target_water_c==0)heaterText='Off';"
+"else heaterText='Idle';"
+"document.getElementById('heaterStatus').textContent='Status: '+(st.demo_mode?'DEMO: ':'')+heaterText;"
+"const ps=document.getElementById('powerSrc');"
+"if(document.activeElement!==ps){ps.value=String(st.energy_mix==3?(st.el_power_w>=1350?2:1):st.energy_mix==2?(st.el_power_w>=1350?4:3):0);}"
+"renderNotifications();"
 "document.getElementById('sysInfo').textContent=st.transport+' | '+st.ip+' | '+st.shelly_id+' | FW '+st.fw;"
 "}catch(e){console.error(e);}}"
+"function toggleGxHelp(){document.getElementById('dbusBox').style.display=document.getElementById('gxMode').value==='dbus'?'block':'none';}"
+"let thresholds={freezeRisk:5,freezing:0,roomTolerance:1},thresholdUnit='C',simBusy=false;"
+"const el=id=>document.getElementById(id);"
+"function showThresholds(u){"
+"for(const k of ['freezeRisk','freezing']){const v=thresholds[k];el(k).value=String(Math.round((u=='F'?v*9/5+32:v)*10)/10);}"
+"el('roomTolerance').value=String(Math.round((u=='F'?thresholds.roomTolerance*9/5:thresholds.roomTolerance)*10)/10);el('roomToleranceUnit').textContent=u=='F'?'\u00b0F':'\u00b0C';"
+"thresholdUnit=u;document.querySelectorAll('.thresholdUnit').forEach(x=>x.textContent=u=='F'?'\u00b0F':'\u00b0C');"
+"}"
+"function readThresholds(){"
+"for(const k of ['freezeRisk','freezing']){"
+"const raw=el(k).value;if(raw==='')throw new Error('Enter both freeze thresholds');"
+"let v=Number(raw);if(!Number.isFinite(v))throw new Error('Invalid freeze threshold');"
+"if(thresholdUnit=='F')v=(v-32)*5/9;"
+"const shown=Math.round((thresholdUnit=='F'?thresholds[k]*9/5+32:thresholds[k])*10)/10;"
+"if(Number(raw)!==shown)thresholds[k]=Math.round(v*100)/100;"
+"}"
+"const rawTime=el('roomTimeout').value,minutes=Number(rawTime);"
+"if(rawTime===''||!Number.isInteger(minutes)||minutes<1||minutes>1440)throw new Error('Enter a room timeout from 1 to 1440 minutes');"
+"const rawTol=el('roomTolerance').value;let tol=Number(rawTol);"
+"if(rawTol===''||!Number.isFinite(tol))throw new Error('Enter a room setpoint tolerance');"
+"const shownTol=Math.round((thresholdUnit=='F'?thresholds.roomTolerance*9/5:thresholds.roomTolerance)*10)/10;"
+"if(tol!==shownTol){if(thresholdUnit=='F')tol=tol*5/9;if(tol<0.1||tol>20)throw new Error(thresholdUnit=='F'?'Room tolerance must be between 0.2 and 36 F':'Room tolerance must be between 0.1 and 20 C');thresholds.roomTolerance=Math.round(tol*100)/100;}"
+"}"
+"function noteTime(n){"
+"if(n.time>1700000000)return new Date(n.time*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});"
+"return (n.ms/1000).toFixed(0)+'s after start';"
+"}"
+"const rendered={};"
+"function renderList(id,items,history){"
+"const data=JSON.stringify(items||[]);if(rendered[id]===data)return;rendered[id]=data;"
+"const box=el(id);box.textContent='';"
+"if(!items||!items.length){box.textContent=history?'No recent events':'No active notifications';return;}"
+"for(const n of items){"
+"const d=document.createElement('div');d.className='note '+(['info','warning','alarm'].includes(n.level)?n.level:'info');"
+"const title=document.createElement('strong');title.textContent=n.level.toUpperCase()+(history?' - '+n.event:'')+': ';"
+"d.appendChild(title);d.appendChild(document.createTextNode(n.text));"
+"const t=document.createElement('span');t.className='eventTime';t.textContent=' ('+noteTime(n)+')';d.appendChild(t);box.appendChild(d);"
+"}"
+"}"
+"function renderNotifications(){"
+"renderList('notifications',st.notifications,false);renderList('notifHistory',st.notification_history,true);"
+"el('simRow').style.display=st.demo_mode?'flex':'none';"
+"el('simFault').textContent=st.heater_diesel?'Fault E560':'Fault E517';"
+"if(!simBusy){const v=Number(st.demo_simulation||0);el('simErr').checked=v!==0;if(v)el('simChoice').value=String(v);}"
+"}"
+"async function simulate(){"
+"simBusy=true;"
+"try{await api('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({demo_simulation:el('simErr').checked?Number(el('simChoice').value):0})});"
+"await new Promise(r=>setTimeout(r,700));}catch(e){alert(e.message);}"
+"simBusy=false;refresh();"
+"}"
+"function loadNotificationCfg(c){"
+"thresholds={freezeRisk:Number(c.freeze_risk_c),freezing:Number(c.freezing_c),roomTolerance:Number(c.room_tolerance_c)};el('roomTimeout').value=String(c.room_timeout_min);"
+"showThresholds(c.temp_unit=='F'?'F':'C');"
+"el('heaterType').value=c.heater_type||'gas';"
+"const box=el('notifyToggles');box.textContent='';"
+"for(const o of c.notification_options||[]){"
+"const row=document.createElement('div');row.className='row';"
+"const label=document.createElement('label');const input=document.createElement('input');input.type='checkbox';input.dataset.notify=o.key;"
+"input.checked=!!c.notify_enabled[o.key];label.appendChild(input);label.appendChild(document.createTextNode(' '+o.label+' ('+o.level+')'));"
+"row.appendChild(label);box.appendChild(row);"
+"}"
+"}"
+"function notificationCfg(){"
+"readThresholds();const enabled={};"
+"document.querySelectorAll('[data-notify]').forEach(x=>enabled[x.dataset.notify]=x.checked);"
+"return {room_timeout_min:Number(el('roomTimeout').value),room_tolerance_c:thresholds.roomTolerance,freeze_risk_c:thresholds.freezeRisk,freezing_c:thresholds.freezing,heater_type:el('heaterType').value,notify_enabled:enabled,"
+"gx_mode:el('gxMode').value,demo_mode:el('demoMode').checked,sleep_enabled:el('sleepEn').checked};"
+"}"
+"el('tempUnit').addEventListener('change',()=>{try{readThresholds();}catch(e){}showThresholds(el('tempUnit').value);});"
+"function copyCmd(id){const t=document.getElementById(id).textContent;if(navigator.clipboard)navigator.clipboard.writeText(t);else prompt('Copy command:',t);}"
 "async function loadCfg(){try{const c=await api('/api/config');"
+"document.getElementById('gxMode').value=c.gx_mode||'shelly';toggleGxHelp();"
+"document.getElementById('sleepEn').checked=c.sleep_enabled!==false;"
+"document.getElementById('demoMode').checked=!!c.demo_mode;"
 "document.getElementById('elecMode').value=c.electric_target_mode;"
 "document.getElementById('tz').value=c.tz_posix;document.getElementById('clockFormat').value=c.clock_format==12?'12':'24';document.getElementById('tempUnit').value=c.temp_unit=='F'?'F':'C';if(c.last_room_target_c>=5)sliderC=c.last_room_target_c;unitsReady=false;applyUnit(c.temp_unit);"
-"document.getElementById('clkSync').checked=c.clock_sync_enable;"
+"document.getElementById('clkSync').checked=c.clock_sync_enable;loadNotificationCfg(c);"
 "document.getElementById('ledTgt').value=c.idealled_target||'';"
 "document.getElementById('ssid').value=c.wifi_ssid||'';"
 "if(!c.wifi_enabled)document.getElementById('wifiRow').style.display='none';"
@@ -153,9 +279,7 @@ static const char INDEX_HTML[] =
 "}catch(e){}}"
 "async function ctrl(b){try{await api('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});refresh();}catch(e){alert(e.message);}}"
 "async function fairy(b){try{await api('/api/fairy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});refresh();}catch(e){alert(e.message);}}"
-"function toggleHeat(){if(!st)return;ctrl({heat:!(st.target_room_c>=5)});}"
-"function toggleFan(){if(!st)return;ctrl({fan_high:st.heating_mode!=10});}"
-"function toggleElec(){if(!st)return;ctrl({electric:!(st.energy_mix==2||st.energy_mix==3)});}"
+"function setHeat(v){if(!st)return;if(v===0){ctrl({heat:false});return;}if(v===1||v===2){const t=st.target_room_c>=5?st.target_room_c:(st.last_room_target_c||sliderC);ctrl({heat:true,target_room_c:t,fan_high:v===2});}}"
 "function onSlider(v){document.getElementById('rSVal').textContent=v+' \\u00b0'+unit;}"
 "function setRoom(v){let c=Number(v);if(unit=='F')c=Math.round((c-32)*5/9);c=Math.max(5,Math.min(30,c));ctrl({heat:true,target_room_c:c});}"
 "function setWater(m){ctrl({water_mode:m});}"
@@ -165,13 +289,13 @@ static const char INDEX_HTML[] =
 "function setLedColor(){const h=document.getElementById('ledCol').value;"
 "const r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(5,7),16);"
 "const br=Number(document.getElementById('ledBr').value);fairy({r,g,b,brightness:br});}"
-"async function saveCfg(){try{await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({"
+"async function saveCfg(){try{await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign(notificationCfg(),{"
 "electric_target_mode:Number(document.getElementById('elecMode').value),temp_unit:document.getElementById('tempUnit').value,"
 "tz_posix:document.getElementById('tz').value.trim(),clock_format:Number(document.getElementById('clockFormat').value),"
 "clock_sync_enable:document.getElementById('clkSync').checked,"
 "idealled_target:document.getElementById('ledTgt').value,"
 "wifi_ssid:document.getElementById('ssid').value,"
-"wifi_pass:document.getElementById('pass').value})});"
+"wifi_pass:document.getElementById('pass').value}))});"
 "applyUnit(document.getElementById('tempUnit').value);refresh();document.getElementById('cfgMsg').textContent='Saved';}catch(e){document.getElementById('cfgMsg').textContent='Error: '+e.message;}}"
 "async function syncTime(){try{const epoch=Math.floor(Date.now()/1000);"
 "await api('/api/time',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({epoch})});"
@@ -248,12 +372,42 @@ static esp_err_t handle_api_status(httpd_req_t *req)
         app_config_t ucfg;
         app_config_get(&ucfg);
         cJSON_AddStringToObject(o, "temp_unit", ucfg.temp_fahrenheit ? "F" : "C");
+        cJSON_AddNumberToObject(o, "last_room_target_c", ucfg.last_room_target_c);
+        cJSON_AddStringToObject(o, "gx_mode", app_config_gx_mode_name(ucfg.gx_mode));
+        cJSON_AddBoolToObject(o, "demo_mode", ucfg.demo_mode);
+        #if CONFIG_BRIDGE_ENABLE_IDEALLED
+        cJSON_AddBoolToObject(o, "has_fairy_lights", true);
+#else
+        cJSON_AddBoolToObject(o, "has_fairy_lights", false);
+#endif
+        {
+            bool s_err = (st.error_code != 0 || st.operating_status == 1);
+            bool s_heat = (st.target_temp_room_c >= 5 && st.operating_status >= 4 &&
+                           !(st.room_temp_valid && st.current_temp_room_c >= (float)st.target_temp_room_c));
+            bool s_at = (st.target_temp_room_c >= 5 && st.room_temp_valid &&
+                         st.current_temp_room_c >= (float)st.target_temp_room_c);
+            bool s_vent = (st.target_temp_room_c < 5 && st.heating_mode != TRUMA_FAN_OFF);
+            bool s_idle = (st.target_temp_room_c < 5 && st.heating_mode == TRUMA_FAN_OFF);
+            bool s_gas = (st.operating_status >= 4 &&
+                          (st.energy_mix == TRUMA_MIX_GAS || st.energy_mix == TRUMA_MIX_MIX));
+            bool s_el = (st.operating_status >= 4 &&
+                         (st.energy_mix == TRUMA_MIX_ELECTRICITY || st.energy_mix == TRUMA_MIX_MIX));
+            cJSON *sb = cJSON_AddObjectToObject(o, "status");
+            cJSON_AddBoolToObject(sb, "error", s_err);
+            cJSON_AddBoolToObject(sb, "heating", s_heat);
+            cJSON_AddBoolToObject(sb, "at_temp", s_at);
+            cJSON_AddBoolToObject(sb, "idle", s_idle);
+            cJSON_AddBoolToObject(sb, "vent", s_vent);
+            cJSON_AddBoolToObject(sb, "on_gas", s_gas);
+            cJSON_AddBoolToObject(sb, "on_electric", s_el);
+        }
     }
     cJSON_AddStringToObject(o, "ip", ip);
     cJSON_AddStringToObject(o, "transport", trans);
     cJSON_AddStringToObject(o, "shelly_id", shelly_rpc_device_id());
     cJSON_AddStringToObject(o, "fw", app->version);
     storage_sleep_add_json(o);
+    notifications_add_json(o);
 
 #if CONFIG_BRIDGE_ENABLE_IDEALLED
     idealled_state_t led;
@@ -297,12 +451,35 @@ static esp_err_t handle_api_control(httpd_req_t *req)
 
     const cJSON *j_heat = cJSON_GetObjectItemCaseSensitive(root, "heat");
     const cJSON *j_tgt  = cJSON_GetObjectItemCaseSensitive(root, "target_room_c");
+    const cJSON *j_fan  = cJSON_GetObjectItemCaseSensitive(root, "fan_high");
     if (cJSON_IsBool(j_heat) || cJSON_IsNumber(j_tgt)) {
-        uint8_t tc = cJSON_IsNumber(j_tgt) ? (uint8_t)j_tgt->valueint : cfg.last_room_target_c;
-        if (tc >= 5 && tc <= 30) app_config_set_last_room_target(tc);
+        uint8_t current = cfg.last_room_target_c;
+        uint8_t effective = 0;
+        if (truma_lin_effective_room(&effective) && effective >= 5 && effective <= 30)
+            current = effective;
+        uint8_t tc = cJSON_IsNumber(j_tgt) ? (uint8_t)j_tgt->valueint : current;
         bool on = cJSON_IsBool(j_heat) ? cJSON_IsTrue(j_heat) : (tc >= 5);
-        uint8_t fan = (st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
+        if (!on) tc = current;
+        if (tc >= 5 && tc <= 30) app_config_set_last_room_target(tc);
+        uint8_t fan = cJSON_IsBool(j_fan)
+                    ? (cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO)
+                    : ((st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
         truma_lin_set_room_heat(on, tc, fan);
+    } else if (cJSON_IsBool(j_fan)) {
+        truma_lin_set_fan_mode(cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
+    }
+
+    const cJSON *j_sim = cJSON_GetObjectItemCaseSensitive(root, "demo_simulation");
+    if (j_sim) {
+        if (!cJSON_IsNumber(j_sim) || j_sim->valuedouble != (double)j_sim->valueint ||
+            j_sim->valueint < DEMO_SIM_NONE || j_sim->valueint > DEMO_SIM_ROOM) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid demo_simulation");
+        }
+        if (truma_lin_set_demo_simulation(j_sim->valueint) != ESP_OK) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Simulation is only available in Demo mode");
+        }
     }
 
     const cJSON *j_water = cJSON_GetObjectItemCaseSensitive(root, "water_mode");
@@ -317,9 +494,29 @@ static esp_err_t handle_api_control(httpd_req_t *req)
         truma_lin_set_water_mode((truma_water_mode_t)wm);
     }
 
-    const cJSON *j_fan = cJSON_GetObjectItemCaseSensitive(root, "fan_high");
-    if (cJSON_IsBool(j_fan)) {
-        truma_lin_set_fan_mode(cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
+    const cJSON *j_vent = cJSON_GetObjectItemCaseSensitive(root, "vent");
+    if (cJSON_IsBool(j_vent)) {
+        uint8_t fan = (st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
+        truma_lin_set_vent(cJSON_IsTrue(j_vent), fan);
+    }
+
+    const cJSON *j_esrc = cJSON_GetObjectItemCaseSensitive(root, "energy_source");
+    if (cJSON_IsNumber(j_esrc)) {
+        switch (j_esrc->valueint) {
+            case 0: truma_lin_set_energy(TRUMA_MIX_GAS, 0); break;
+            case 1: truma_lin_set_energy(TRUMA_MIX_MIX, 900); break;
+            case 2: truma_lin_set_energy(TRUMA_MIX_MIX, 1800); break;
+            case 3: truma_lin_set_energy(TRUMA_MIX_ELECTRICITY, 900); break;
+            case 4: truma_lin_set_energy(TRUMA_MIX_ELECTRICITY, 1800); break;
+            default: break;
+        }
+    }
+
+    const cJSON *j_emix = cJSON_GetObjectItemCaseSensitive(root, "energy_mix");
+    if (cJSON_IsNumber(j_emix)) {
+        const cJSON *j_elw = cJSON_GetObjectItemCaseSensitive(root, "el_power_w");
+        uint16_t elw = cJSON_IsNumber(j_elw) ? (uint16_t)j_elw->valueint : 0;
+        truma_lin_set_energy((truma_energy_mix_t)j_emix->valueint, elw);
     }
 
     const cJSON *j_elec = cJSON_GetObjectItemCaseSensitive(root, "electric");
@@ -383,9 +580,12 @@ static esp_err_t handle_api_config_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "electric_target_mode", cfg.electric_target_mode);
     cJSON_AddBoolToObject(o, "clock_sync_enable", cfg.clock_sync_enable);
     cJSON_AddBoolToObject(o, "sleep_enabled", storage_sleep_enabled());
+    cJSON_AddStringToObject(o, "gx_mode", app_config_gx_mode_name(cfg.gx_mode));
+    cJSON_AddBoolToObject(o, "demo_mode", cfg.demo_mode);
     cJSON_AddStringToObject(o, "temp_unit", cfg.temp_fahrenheit ? "F" : "C");
     cJSON_AddStringToObject(o, "tz_posix", cfg.tz_posix);
     cJSON_AddNumberToObject(o, "clock_format", cfg.clock_12h ? 12 : 24);
+    notifications_config_get_json(o);
     cJSON_AddStringToObject(o, "idealled_target", cfg.idealled_target);
     cJSON_AddStringToObject(o, "wifi_ssid", cfg.wifi_ssid);
 #if CONFIG_BRIDGE_NET_WIFI
@@ -402,8 +602,14 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
     cJSON *root = read_json_body(req);
     if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad JSON");
 
+    const char *notification_error = notifications_config_validate(root);
+    if (notification_error) {
+        cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, notification_error);
+    }
     app_config_t cfg;
     app_config_get(&cfg);
+    notifications_config_apply(root, &cfg);
     bool wifi_changed = false;
     bool led_changed = false;
 
@@ -425,6 +631,25 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
 
     const cJSON *j_sleep = cJSON_GetObjectItemCaseSensitive(root, "sleep_enabled");
     if (cJSON_IsBool(j_sleep)) storage_sleep_set_enabled(cJSON_IsTrue(j_sleep));
+
+    bool gx_mode_changed = false;
+    const cJSON *j_gx = cJSON_GetObjectItemCaseSensitive(root, "gx_mode");
+    if (j_gx) {
+        if (!cJSON_IsString(j_gx) ||
+            (strcmp(j_gx->valuestring, "shelly") != 0 && strcmp(j_gx->valuestring, "dbus") != 0)) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "gx_mode must be shelly or dbus");
+        }
+        uint8_t nm = strcmp(j_gx->valuestring, "dbus") == 0 ? GX_MODE_DBUS : GX_MODE_SHELLY;
+        gx_mode_changed = (nm != cfg.gx_mode);
+        cfg.gx_mode = nm;
+    }
+
+    const cJSON *j_demo = cJSON_GetObjectItemCaseSensitive(root, "demo_mode");
+    if (cJSON_IsBool(j_demo)) {
+        cfg.demo_mode = cJSON_IsTrue(j_demo);
+        if (!cfg.demo_mode) truma_lin_set_demo_simulation(0);
+    }
 
     const cJSON *j_cs = cJSON_GetObjectItemCaseSensitive(root, "clock_sync_enable");
     if (cJSON_IsBool(j_cs)) cfg.clock_sync_enable = cJSON_IsTrue(j_cs);
@@ -496,6 +721,7 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
                   app_config_elec_mode_name(cfg.electric_target_mode), cfg.clock_sync_enable ? 1 : 0);
     if (wifi_changed) net_mgr_trigger_reconnect();
     /* Update the Cerbo display only; changing units never writes heater settings. */
+    if (gx_mode_changed) shelly_rpc_set_enabled(cfg.gx_mode == GX_MODE_SHELLY);
     if (unit_changed) shelly_rpc_notify_all();
 #if CONFIG_BRIDGE_ENABLE_IDEALLED
     if (led_changed) idealled_ble_reconnect();
@@ -618,6 +844,35 @@ static esp_err_t handle_api_reboot(httpd_req_t *req)
     return ESP_OK;
 }
 
+
+static esp_err_t send_embedded_txt(httpd_req_t *req, const char *ctype, const char *start, const char *end)
+{
+    size_t len = (size_t)(end - start);
+    if (len > 0 && start[len - 1] == '\0') len--;
+    httpd_resp_set_type(req, ctype);
+    return httpd_resp_send(req, start, (ssize_t)len);
+}
+
+static esp_err_t handle_gx_install(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-shellscript", _binary_install_sh_start, _binary_install_sh_end);
+}
+
+static esp_err_t handle_gx_uninstall(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-shellscript", _binary_uninstall_sh_start, _binary_uninstall_sh_end);
+}
+
+static esp_err_t handle_gx_driver(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-python", _binary_dbus_truma_py_start, _binary_dbus_truma_py_end);
+}
+
+static esp_err_t handle_gx_run(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-shellscript", _binary_service_run_sh_start, _binary_service_run_sh_end);
+}
+
 esp_err_t web_ui_init(httpd_handle_t server)
 {
     static const httpd_uri_t uris[] = {
@@ -633,6 +888,10 @@ esp_err_t web_ui_init(httpd_handle_t server)
         { .uri = "/api/logs",    .method = HTTP_GET,  .handler = handle_api_logs },
         { .uri = "/api/ota",     .method = HTTP_POST, .handler = handle_api_ota },
         { .uri = "/api/reboot",  .method = HTTP_POST, .handler = handle_api_reboot },
+        { .uri = "/gx/install.sh",    .method = HTTP_GET, .handler = handle_gx_install },
+        { .uri = "/gx/uninstall.sh",  .method = HTTP_GET, .handler = handle_gx_uninstall },
+        { .uri = "/gx/dbus_truma.py", .method = HTTP_GET, .handler = handle_gx_driver },
+        { .uri = "/gx/run",           .method = HTTP_GET, .handler = handle_gx_run },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(server, &uris[i]);
