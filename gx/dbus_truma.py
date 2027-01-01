@@ -350,15 +350,14 @@ class TrumaDbusDriver:
         svc.add_path("/Connected", 0)
         svc.add_path("/State", 0x100)
 
-        # 1. Heat stepped switch: Off | 1 Eco · 2 High
-        p = self._add_switch_common(svc, "heat", "Heat (Eco / High)", 4, 1 << 4, group="Truma Heat")
-        svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_heat_state)
-        svc.add_path(f"{p}/Dimming", 1, writeable=True, onchangecallback=self._on_heat_step)
-        svc.add_path(f"{p}/Settings/DimmingMax", 2)
+        # gui-v2 sorts channels alphabetically by name; numbers set the display order.
+        # 1. Heat dropdown: 0 Off, 1 Eco, 2 High
+        p = self._add_switch_common(svc, "heat", "1 Heat", 6, 1 << 6, group="Truma")
+        svc.add_path(f"{p}/Dimming", 0, writeable=True, onchangecallback=self._on_heat_step)
         svc.add_path(f"{p}/Settings/Labels", ["Off", "Eco", "High"])
 
         # 2. Room temperature setpoint (5-30 C, shows live room temp)
-        p = self._add_switch_common(svc, "room_setpoint", "Room Setpoint", 3, 1 << 3, group="Truma Heat")
+        p = self._add_switch_common(svc, "room_setpoint", "2 Room Setpoint", 3, 1 << 3, group="Truma")
         svc.add_path(f"{p}/State", 0)
         svc.add_path(f"{p}/Dimming", 20.0, writeable=True, onchangecallback=self._on_room_setpoint)
         svc.add_path(f"{p}/Measurement", None)
@@ -367,39 +366,24 @@ class TrumaDbusDriver:
         svc.add_path(f"{p}/Settings/StepSize", 1)
         svc.add_path(f"{p}/Settings/Decimals", 0)
 
-        # 3. Water stepped switch: Off | 1 Eco · 2 Hot · 3 Boost
-        p = self._add_switch_common(svc, "water", "Water", 4, 1 << 4, group="Truma Water")
-        svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_water_state)
-        svc.add_path(f"{p}/Dimming", 1, writeable=True, onchangecallback=self._on_water_step)
-        svc.add_path(f"{p}/Settings/DimmingMax", 3)
+        # 3. Vent toggle
+        p = self._add_switch_common(svc, "vent", "3 Vent", 1, 1 << 1, group="Truma")
+        svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_vent_state)
+
+        # 4. Water dropdown: 0 Off, 1 Eco, 2 Hot, 3 Boost
+        p = self._add_switch_common(svc, "water", "4 Water", 6, 1 << 6, group="Truma")
+        svc.add_path(f"{p}/Dimming", 0, writeable=True, onchangecallback=self._on_water_step)
         svc.add_path(f"{p}/Settings/Labels", ["Off", "Eco", "Hot", "Boost"])
 
-        # 4. Power source dropdown
-        p = self._add_switch_common(svc, "power", "Power Source", 6, 1 << 6, group="Truma Power")
+        # 5. Power source dropdown
+        p = self._add_switch_common(svc, "power", "5 Power Source", 6, 1 << 6, group="Truma")
         svc.add_path(f"{p}/Dimming", 0, writeable=True, onchangecallback=self._on_power_source)
         svc.add_path(f"{p}/Settings/Labels", POWER_LABELS)
 
-        # 5. Vent toggle
-        p = self._add_switch_common(svc, "vent", "Vent", 1, 1 << 1, group="Truma Heat")
-        svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_vent_state)
-
-        # 6. Fairy lights (added when bridge reports has_fairy_lights)
-        if with_fairy:
-            p = self._add_switch_common(svc, "fairy_lights", "Fairy Lights", 11, 1 << 11)
-            svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_state)
-            svc.add_path(
-                f"{p}/LightControls",
-                [35, 60, 100, 0, 0],
-                writeable=True,
-                onchangecallback=self._on_fairy_color,
-            )
-
-            p = self._add_switch_common(svc, "fairy_christmas", "Fairy Lights Christmas", 1, 1 << 1)
-            svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_xmas)
-
         # Read-only status indicators (GenericInput)
-        self._add_generic_input(svc, "status", "Heater Status", "State", STATUS_LABELS, group="Truma Status")
-        self._add_generic_input(svc, "burner", "Running Burner", "Source", BURNER_LABELS, group="Truma Power")
+        self._add_generic_input(svc, "burner", "6 Active Burner", "Source", BURNER_LABELS, group="Truma")
+        self._add_generic_input(svc, "status", "7 Status", "State", STATUS_LABELS, group="Truma")
+        self._add_generic_input(svc, "error", "8 Error", "Error", ["No error", "Error"], group="Truma")
 
         svc.register()
         self.has_fairy = with_fairy
@@ -434,24 +418,22 @@ class TrumaDbusDriver:
 
     # ---- D-Bus write callbacks ----
 
-    def _on_heat_state(self, path, value):
-        on = bool(int(value))
-        fan_high = self.last_heat_step == 2
-        if on:
-            return self._http_post(
-                "/api/control",
-                {"heat": True, "target_room_c": self.last_room_target, "fan_high": fan_high},
-            )
-        return self._http_post("/api/control", {"heat": False})
-
     def _on_heat_step(self, path, value):
-        step = max(1, min(2, int(value)))
-        self.last_heat_step = step
-        fan_high = step == 2
-        return self._http_post(
+        try:
+            step = int(value)
+            if float(value) != step or step not in (0, 1, 2):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if step == 0:
+            return self._http_post("/api/control", {"heat": False})
+        ok = self._http_post(
             "/api/control",
-            {"heat": True, "target_room_c": self.last_room_target, "fan_high": fan_high},
+            {"heat": True, "target_room_c": self.last_room_target, "fan_high": step == 2},
         )
+        if ok:
+            self.last_heat_step = step
+        return ok
 
     def _on_room_setpoint(self, path, value):
         tc = max(5, min(30, int(round(float(value)))))
@@ -459,15 +441,18 @@ class TrumaDbusDriver:
         # Positive setpoint turns heat on (preserving "no heat off from freezing")
         return self._http_post("/api/control", {"target_room_c": tc})
 
-    def _on_water_state(self, path, value):
-        on = bool(int(value))
-        wm = STEP_TO_WATER.get(self.last_water_step, 40) if on else 0
-        return self._http_post("/api/control", {"water_mode": wm})
-
     def _on_water_step(self, path, value):
-        step = max(1, min(3, int(value)))
-        self.last_water_step = step
-        return self._http_post("/api/control", {"water_mode": STEP_TO_WATER[step]})
+        try:
+            step = int(value)
+            if float(value) != step or step not in (0, 1, 2, 3):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+        wm = 0 if step == 0 else STEP_TO_WATER[step]
+        ok = self._http_post("/api/control", {"water_mode": wm})
+        if ok and step:
+            self.last_water_step = step
+        return ok
 
     def _on_power_source(self, path, value):
         idx = max(0, min(len(POWER_LABELS) - 1, int(value)))
@@ -543,8 +528,7 @@ class TrumaDbusDriver:
         if heat_on:
             self.last_heat_step = 2 if heating_mode == 10 else 1
 
-        self.sw["/SwitchableOutput/heat/State"] = 1 if heat_on else 0
-        self.sw["/SwitchableOutput/heat/Dimming"] = self.last_heat_step
+        self.sw["/SwitchableOutput/heat/Dimming"] = self.last_heat_step if heat_on else 0
         self.sw["/SwitchableOutput/heat/Status"] = ctrl_status
 
         self.sw["/SwitchableOutput/room_setpoint/State"] = 1 if heat_on else 0
@@ -558,8 +542,7 @@ class TrumaDbusDriver:
         water_on = tgt_water in WATER_STEPS
         if water_on:
             self.last_water_step = WATER_STEPS[tgt_water]
-        self.sw["/SwitchableOutput/water/State"] = 1 if water_on else 0
-        self.sw["/SwitchableOutput/water/Dimming"] = self.last_water_step
+        self.sw["/SwitchableOutput/water/Dimming"] = WATER_STEPS.get(tgt_water, 0)
         self.sw["/SwitchableOutput/water/Status"] = ctrl_status
 
         mix = int(st.get("energy_mix", 1))
@@ -614,6 +597,15 @@ class TrumaDbusDriver:
         self.sw["/GenericInput/status/Status"] = 1 if err else 0
         self.sw["/GenericInput/burner/Value"] = burner_idx
         self.sw["/State"] = 0x103 if err else 0x100
+        error_class, error_description = truma_error(
+            st.get("error_code", 0), int(st.get("operating_status", 0)),
+            bool(st.get("heater_diesel", 0)))
+        has_error = bool(err or error_class)
+        error_label = str(st.get("error_text") or error_description or ("Heater error" if has_error else "No error"))
+        self.sw["/GenericInput/error/Settings/Labels"] = ["No error", error_label if has_error else "Error"]
+        self.sw["/GenericInput/error/Value"] = 1 if has_error else 0
+        self.sw["/GenericInput/error/Status"] = 1 if has_error else 0
+
         self.notifications.sync(st)
 
         if self.has_fairy:
