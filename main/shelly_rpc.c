@@ -68,6 +68,10 @@ static const char *TAG = "shelly_rpc";
 #define RPC_ERR_BAD_ARGS   -105
 
 static httpd_handle_t s_server;
+static volatile bool s_mdns_usb_ok = false;
+static volatile bool s_shelly_enabled = true;
+static bool s_mdns_shelly_added = false;
+static bool s_mdns_inited = false;
 static SemaphoreHandle_t s_mtx;
 static SemaphoreHandle_t s_ws_send_mtx;
 static SemaphoreHandle_t s_notify_sem;
@@ -771,13 +775,62 @@ static void notify_worker(void *arg)
     }
 }
 
+
+bool shelly_rpc_is_enabled(void)
+{
+    return s_shelly_enabled;
+}
+
+void shelly_rpc_set_enabled(bool enabled)
+{
+    if (s_shelly_enabled == enabled) return;
+    s_shelly_enabled = enabled;
+    if (!enabled) {
+        if (s_mdns_inited && s_mdns_shelly_added) {
+            mdns_service_remove("_shelly", "_tcp");
+            s_mdns_shelly_added = false;
+        }
+        if (s_server && s_mtx) {
+            int fds[SHELLY_MAX_WS];
+            int count = 0;
+            xSemaphoreTake(s_mtx, portMAX_DELAY);
+            count = s_ws_count;
+            if (count > 0) memcpy(fds, s_ws_fds, sizeof(int) * (size_t)count);
+            s_ws_count = 0;
+            xSemaphoreGive(s_mtx);
+            for (int i = 0; i < count; i++) {
+                httpd_sess_trigger_close(s_server, fds[i]);
+            }
+        }
+        event_log_add("RPC", "Shelly RPC + mDNS disabled (D-Bus mode)");
+    } else {
+        if (s_mdns_inited && !s_mdns_shelly_added) {
+            mdns_txt_item_t txt[] = {
+                { "gen", "2" },
+                { "app", SHELLY_APP },
+                { "ver", SHELLY_VER },
+                { "id",  s_dev_id },
+            };
+            mdns_service_add(s_dev_id, "_shelly", "_tcp", 80, txt, sizeof(txt) / sizeof(txt[0]));
+            s_mdns_shelly_added = true;
+#if CONFIG_BRIDGE_NET_USB_NIC
+            esp_netif_t *nif = net_mgr_get_netif();
+            if (s_mdns_usb_ok && nif) mdns_netif_action(nif, MDNS_EVENT_ANNOUNCE_IP4);
+#endif
+        }
+        event_log_add("RPC", "Shelly RPC + mDNS enabled (Shelly mode)");
+    }
+}
+
 void shelly_rpc_notify_state(const truma_state_t *st)
 {
+    if (!s_shelly_enabled) return;
     if (st && s_notify_sem) xSemaphoreGive(s_notify_sem);
 }
 
 void shelly_rpc_notify_all(void)
 {
+    if (!s_shelly_enabled) return;
     truma_state_t st;
     truma_lin_get_state(&st);
     shelly_rpc_notify_state(&st);
@@ -837,11 +890,13 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *obj)
 
 static esp_err_t handle_http_shelly(httpd_req_t *req)
 {
+    if (!s_shelly_enabled) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Shelly RPC disabled in D-Bus mode");
     return send_json(req, device_info_json(true));
 }
 
 static esp_err_t handle_rpc_post(httpd_req_t *req)
 {
+    if (!s_shelly_enabled) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Shelly RPC disabled in D-Bus mode");
     diag_client(req);
     int len = req->content_len;
     if (len <= 0 || len > 2048) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad length");
@@ -870,6 +925,7 @@ static esp_err_t handle_rpc_post(httpd_req_t *req)
 
 static esp_err_t handle_rpc_ws(httpd_req_t *req)
 {
+    if (!s_shelly_enabled) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Shelly RPC disabled in D-Bus mode");
     diag_client(req);
     if (req->method == HTTP_GET) {
         struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
@@ -928,6 +984,7 @@ static esp_err_t handle_rpc_ws(httpd_req_t *req)
 
 static esp_err_t handle_rpc_get_method(httpd_req_t *req)
 {
+    if (!s_shelly_enabled) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Shelly RPC disabled in D-Bus mode");
     diag_client(req);
     const char *method = req->uri + 5;
     char mname[64];
@@ -983,7 +1040,7 @@ static esp_err_t handle_rpc_get_method(httpd_req_t *req)
 /* ---------------------------------------------------------------- mDNS & init */
 
 #if CONFIG_BRIDGE_NET_USB_NIC
-static volatile bool s_mdns_usb_ok = false;
+
 
 /* Runs in the default event loop; mdns_netif_action only queues the request. */
 static void shelly_lease_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -1001,7 +1058,7 @@ static void shelly_lease_event_handler(void *arg, esp_event_base_t base, int32_t
         s_diag_lease_ms = esp_timer_get_time() / 1000;
         portEXIT_CRITICAL(&s_diag_mux);
     }
-    if (!s_mdns_usb_ok || !nif || (evt && evt->esp_netif != nif)) return;
+    if (!s_shelly_enabled || !s_mdns_usb_ok || !nif || (evt && evt->esp_netif != nif)) return;
     esp_err_t e = mdns_netif_action(nif, MDNS_EVENT_ANNOUNCE_IP4);
     event_log_add("MDNS", "mDNS re-announce after USB NIC lease: %s", esp_err_to_name(e));
 }
@@ -1022,7 +1079,11 @@ static void start_mdns(void)
         { "ver", SHELLY_VER },
         { "id",  s_dev_id },
     };
-    mdns_service_add(s_dev_id, "_shelly", "_tcp", 80, txt, sizeof(txt) / sizeof(txt[0]));
+    s_mdns_inited = true;
+    if (s_shelly_enabled) {
+        mdns_service_add(s_dev_id, "_shelly", "_tcp", 80, txt, sizeof(txt) / sizeof(txt[0]));
+        s_mdns_shelly_added = true;
+    }
     mdns_service_add("Truma Combi Bridge", "_http", "_tcp", 80, NULL, 0);
 
     esp_netif_t *nif = net_mgr_get_netif();
@@ -1081,6 +1142,7 @@ esp_err_t shelly_rpc_init(httpd_handle_t server)
     httpd_register_uri_handler(server, &uri_rpc_post);
     httpd_register_uri_handler(server, &uri_rpc_get);
 
+    s_shelly_enabled = !app_config_is_dbus_mode();
     start_mdns();
 #if CONFIG_BRIDGE_NET_USB_NIC
     /* The boot-time announce can go out before the GX has opened the USB link, so

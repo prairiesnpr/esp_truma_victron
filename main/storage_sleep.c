@@ -156,7 +156,7 @@ static void sleep_task(void *arg)
         /* After a deep-sleep wake, only a 30 s LIN check is needed. */
         int64_t need_dead_ms = (s_woke_from_sleep && !seen_alive) ? WAKE_RECHECK_MS : LIN_DEAD_BEFORE_SLEEP_MS;
 
-        bool blocked = !s_enabled || st.lin_alive || s_ota_active ||
+        bool blocked = !s_enabled || app_config_is_demo_mode() || st.lin_alive || s_ota_active ||
                        st.heater_update_pending || st.clock_update_pending ||
                        app_pending_verify() ||
                        (now - boot_ms) < MIN_AWAKE_AFTER_BOOT_MS;
@@ -176,7 +176,7 @@ static void sleep_task(void *arg)
         }
         /* Re-check right before sleeping. */
         truma_lin_get_state(&st);
-        if (st.lin_alive || st.heater_update_pending || !s_enabled || s_ota_active) continue;
+        if (st.lin_alive || st.heater_update_pending || !s_enabled || app_config_is_demo_mode() || s_ota_active) continue;
         enter_deep_sleep();
     }
 }

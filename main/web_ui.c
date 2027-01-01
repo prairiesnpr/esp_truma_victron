@@ -27,6 +27,16 @@
 
 static const char *TAG = "web_ui";
 
+extern const char _binary_install_sh_start[] asm("_binary_install_sh_start");
+extern const char _binary_install_sh_end[]   asm("_binary_install_sh_end");
+extern const char _binary_uninstall_sh_start[] asm("_binary_uninstall_sh_start");
+extern const char _binary_uninstall_sh_end[]   asm("_binary_uninstall_sh_end");
+extern const char _binary_dbus_truma_py_start[] asm("_binary_dbus_truma_py_start");
+extern const char _binary_dbus_truma_py_end[]   asm("_binary_dbus_truma_py_end");
+extern const char _binary_service_run_sh_start[] asm("_binary_service_run_sh_start");
+extern const char _binary_service_run_sh_end[]   asm("_binary_service_run_sh_end");
+
+
 static const char INDEX_HTML[] =
 "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -40,9 +50,9 @@ static const char INDEX_HTML[] =
 "button{cursor:pointer}button.on{background:#2563eb;border-color:#60a5fa}button.warn{background:#991b1b;border-color:#f87171}"
 "input[type=range]{flex:1;padding:0}input[type=color]{padding:2px;height:36px;width:54px}"
 ".pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:.75rem;background:#374151}"
-".ok{background:#065f46}.bad{background:#7f1d1d}pre{background:#030712;padding:8px;border-radius:8px;font-size:.75rem;max-height:200px;overflow:auto;white-space:pre-wrap}"
+".ok{background:#065f46}.bad{background:#7f1d1d}.demo{background:#b45309;color:#fef3c7;font-weight:700}pre{background:#030712;padding:8px;border-radius:8px;font-size:.75rem;max-height:200px;overflow:auto;white-space:pre-wrap}"
 "</style></head><body>"
-"<h1>Truma Combi Bridge <span id='linPill' class='pill'>LIN ...</span></h1><a href='/diag' style='color:#93c5fd'>Diagnostics</a>"
+"<h1>Truma Combi Bridge <span id='linPill' class='pill'>LIN ...</span> <span id='demoPill' class='pill demo' style='display:none'>DEMO</span></h1><a href='/diag' style='color:#93c5fd'>Diagnostics</a>"
 "<div class='grid'>"
 "<div class='card'><div class='lbl'>Room Temp</div><div class='val' id='rTemp'>--</div><div class='lbl' id='rTgt'>Target: --</div></div>"
 "<div class='card'><div class='lbl'>Water Temp</div><div class='val' id='wTemp'>--</div><div class='lbl' id='wTgt'>Mode: --</div></div>"
@@ -63,6 +73,19 @@ static const char INDEX_HTML[] =
 "<button id='wBst' onclick='setWater(200)'>Boost</button></div>"
 "</div>"
 "<h2>Settings &amp; Clock</h2><div class='card'>"
+"<div class='row'><span class='lbl'>GX Mode:</span>"
+"<select id='gxMode' onchange='toggleGxHelp()'><option value='shelly'>Shelly (default, no GX install)</option>"
+"<option value='dbus'>D-Bus (native GX controls)</option></select></div>"
+"<div id='dbusBox' style='display:none;background:#111827;border-radius:8px;padding:8px;margin:6px 0'>"
+"<div class='lbl' style='margin-bottom:4px'>Run on the GX over SSH to install native D-Bus controls:</div>"
+"<div class='row' style='margin:4px 0'><code id='cmdInst' style='font-size:.75rem;flex:1;word-break:break-all'>wget -qO- http://172.26.26.1/gx/install.sh | sh</code>"
+"<button type='button' onclick='copyCmd(&quot;cmdInst&quot;)'>Copy</button></div>"
+"<div class='lbl' style='margin-top:6px;margin-bottom:4px'>Uninstall:</div>"
+"<div class='row' style='margin:4px 0'><code id='cmdUninst' style='font-size:.75rem;flex:1;word-break:break-all'>wget -qO- http://172.26.26.1/gx/uninstall.sh | sh</code>"
+"<button type='button' onclick='copyCmd(&quot;cmdUninst&quot;)'>Copy</button></div>"
+"</div>"
+"<div class='row'><label><input type='checkbox' id='sleepEn'> Enable storage sleep (deep-sleep after 10 min silent LIN)</label></div>"
+"<div class='row'><label><input type='checkbox' id='demoMode'> Demo mode (simulate live Truma without LIN; suppresses sleep)</label></div>"
 "<div class='row'><span class='lbl'>Electric Switch Mode:</span>"
 "<select id='elecMode'><option value='0'>Mix 1 (900W)</option><option value='1'>Mix 2 (1800W)</option>"
 "<option value='2'>EL 1 (900W)</option><option value='3'>EL 2 (1800W)</option></select></div>"
@@ -97,7 +120,8 @@ static const char INDEX_HTML[] =
 "async function refresh(){try{"
 "st=await api('/api/status');if(st.temp_unit)applyUnit(st.temp_unit);if(st.target_room_c>=5&&st.target_room_c!==sliderC){sliderC=st.target_room_c;if(document.activeElement!==document.getElementById('rSlider'))showSlider();}"
 "const p=document.getElementById('linPill');"
-"p.textContent=st.lin_alive?(st.cp_plus_registered?'LIN OK':'LIN Init?'):'LIN Offline';"
+"p.textContent=st.demo_mode?'DEMO (Simulated)':(st.lin_alive?(st.cp_plus_registered?'LIN OK':'LIN Init?'):'LIN Offline');"
+"document.getElementById('demoPill').style.display=st.demo_mode?'inline-block':'none';"
 "p.className='pill '+(st.lin_alive&&st.cp_plus_registered?'ok':'bad');"
 "document.getElementById('rTemp').textContent=st.room_temp_valid?showTemp(st.room_temp_c,true):'--';"
 "document.getElementById('wTemp').textContent=st.water_temp_valid?showTemp(st.water_temp_c,true):'--';"
@@ -116,7 +140,12 @@ static const char INDEX_HTML[] =
 "document.getElementById('wBst').className=st.target_water_c==200?'on':'';"
 "document.getElementById('sysInfo').textContent=st.transport+' | '+st.ip+' | '+st.shelly_id+' | FW '+st.fw;"
 "}catch(e){console.error(e);}}"
+"function toggleGxHelp(){document.getElementById('dbusBox').style.display=document.getElementById('gxMode').value==='dbus'?'block':'none';}"
+"function copyCmd(id){const t=document.getElementById(id).textContent;if(navigator.clipboard)navigator.clipboard.writeText(t);else prompt('Copy command:',t);}"
 "async function loadCfg(){try{const c=await api('/api/config');"
+"document.getElementById('gxMode').value=c.gx_mode||'shelly';toggleGxHelp();"
+"document.getElementById('sleepEn').checked=c.sleep_enabled!==false;"
+"document.getElementById('demoMode').checked=!!c.demo_mode;"
 "document.getElementById('elecMode').value=c.electric_target_mode;"
 "document.getElementById('tz').value=c.tz_posix;document.getElementById('clockFormat').value=c.clock_format==12?'12':'24';document.getElementById('tempUnit').value=c.temp_unit=='F'?'F':'C';if(c.last_room_target_c>=5)sliderC=c.last_room_target_c;unitsReady=false;applyUnit(c.temp_unit);"
 "document.getElementById('clkSync').checked=c.clock_sync_enable;"
@@ -215,6 +244,31 @@ static esp_err_t handle_api_status(httpd_req_t *req)
         app_config_t ucfg;
         app_config_get(&ucfg);
         cJSON_AddStringToObject(o, "temp_unit", ucfg.temp_fahrenheit ? "F" : "C");
+        cJSON_AddNumberToObject(o, "last_room_target_c", ucfg.last_room_target_c);
+        cJSON_AddStringToObject(o, "gx_mode", app_config_gx_mode_name(ucfg.gx_mode));
+        cJSON_AddBoolToObject(o, "demo_mode", ucfg.demo_mode);
+        cJSON_AddBoolToObject(o, "has_fairy_lights", false);
+        {
+            bool s_err = (st.error_code != 0 || st.operating_status == 1);
+            bool s_heat = (st.target_temp_room_c >= 5 && st.operating_status >= 4 &&
+                           !(st.room_temp_valid && st.current_temp_room_c >= (float)st.target_temp_room_c));
+            bool s_at = (st.target_temp_room_c >= 5 && st.room_temp_valid &&
+                         st.current_temp_room_c >= (float)st.target_temp_room_c);
+            bool s_vent = (st.target_temp_room_c < 5 && st.heating_mode != TRUMA_FAN_OFF);
+            bool s_idle = (st.target_temp_room_c < 5 && st.heating_mode == TRUMA_FAN_OFF);
+            bool s_gas = (st.operating_status >= 4 &&
+                          (st.energy_mix == TRUMA_MIX_GAS || st.energy_mix == TRUMA_MIX_MIX));
+            bool s_el = (st.operating_status >= 4 &&
+                         (st.energy_mix == TRUMA_MIX_ELECTRICITY || st.energy_mix == TRUMA_MIX_MIX));
+            cJSON *sb = cJSON_AddObjectToObject(o, "status");
+            cJSON_AddBoolToObject(sb, "error", s_err);
+            cJSON_AddBoolToObject(sb, "heating", s_heat);
+            cJSON_AddBoolToObject(sb, "at_temp", s_at);
+            cJSON_AddBoolToObject(sb, "idle", s_idle);
+            cJSON_AddBoolToObject(sb, "vent", s_vent);
+            cJSON_AddBoolToObject(sb, "on_gas", s_gas);
+            cJSON_AddBoolToObject(sb, "on_electric", s_el);
+        }
     }
     cJSON_AddStringToObject(o, "ip", ip);
     cJSON_AddStringToObject(o, "transport", trans);
@@ -247,12 +301,17 @@ static esp_err_t handle_api_control(httpd_req_t *req)
 
     const cJSON *j_heat = cJSON_GetObjectItemCaseSensitive(root, "heat");
     const cJSON *j_tgt  = cJSON_GetObjectItemCaseSensitive(root, "target_room_c");
+    const cJSON *j_fan  = cJSON_GetObjectItemCaseSensitive(root, "fan_high");
     if (cJSON_IsBool(j_heat) || cJSON_IsNumber(j_tgt)) {
         uint8_t tc = cJSON_IsNumber(j_tgt) ? (uint8_t)j_tgt->valueint : cfg.last_room_target_c;
         if (tc >= 5 && tc <= 30) app_config_set_last_room_target(tc);
         bool on = cJSON_IsBool(j_heat) ? cJSON_IsTrue(j_heat) : (tc >= 5);
-        uint8_t fan = (st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
+        uint8_t fan = cJSON_IsBool(j_fan)
+                    ? (cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO)
+                    : ((st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
         truma_lin_set_room_heat(on, tc, fan);
+    } else if (cJSON_IsBool(j_fan)) {
+        truma_lin_set_fan_mode(cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
     }
 
     const cJSON *j_water = cJSON_GetObjectItemCaseSensitive(root, "water_mode");
@@ -267,9 +326,29 @@ static esp_err_t handle_api_control(httpd_req_t *req)
         truma_lin_set_water_mode((truma_water_mode_t)wm);
     }
 
-    const cJSON *j_fan = cJSON_GetObjectItemCaseSensitive(root, "fan_high");
-    if (cJSON_IsBool(j_fan)) {
-        truma_lin_set_fan_mode(cJSON_IsTrue(j_fan) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO);
+    const cJSON *j_vent = cJSON_GetObjectItemCaseSensitive(root, "vent");
+    if (cJSON_IsBool(j_vent)) {
+        uint8_t fan = (st.heating_mode == TRUMA_FAN_HIGH) ? TRUMA_FAN_HIGH : TRUMA_FAN_ECO;
+        truma_lin_set_vent(cJSON_IsTrue(j_vent), fan);
+    }
+
+    const cJSON *j_esrc = cJSON_GetObjectItemCaseSensitive(root, "energy_source");
+    if (cJSON_IsNumber(j_esrc)) {
+        switch (j_esrc->valueint) {
+            case 0: truma_lin_set_energy(TRUMA_MIX_GAS, 0); break;
+            case 1: truma_lin_set_energy(TRUMA_MIX_MIX, 900); break;
+            case 2: truma_lin_set_energy(TRUMA_MIX_MIX, 1800); break;
+            case 3: truma_lin_set_energy(TRUMA_MIX_ELECTRICITY, 900); break;
+            case 4: truma_lin_set_energy(TRUMA_MIX_ELECTRICITY, 1800); break;
+            default: break;
+        }
+    }
+
+    const cJSON *j_emix = cJSON_GetObjectItemCaseSensitive(root, "energy_mix");
+    if (cJSON_IsNumber(j_emix)) {
+        const cJSON *j_elw = cJSON_GetObjectItemCaseSensitive(root, "el_power_w");
+        uint16_t elw = cJSON_IsNumber(j_elw) ? (uint16_t)j_elw->valueint : 0;
+        truma_lin_set_energy((truma_energy_mix_t)j_emix->valueint, elw);
     }
 
     const cJSON *j_elec = cJSON_GetObjectItemCaseSensitive(root, "electric");
@@ -302,6 +381,8 @@ static esp_err_t handle_api_config_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "electric_target_mode", cfg.electric_target_mode);
     cJSON_AddBoolToObject(o, "clock_sync_enable", cfg.clock_sync_enable);
     cJSON_AddBoolToObject(o, "sleep_enabled", storage_sleep_enabled());
+    cJSON_AddStringToObject(o, "gx_mode", app_config_gx_mode_name(cfg.gx_mode));
+    cJSON_AddBoolToObject(o, "demo_mode", cfg.demo_mode);
     cJSON_AddStringToObject(o, "temp_unit", cfg.temp_fahrenheit ? "F" : "C");
     cJSON_AddStringToObject(o, "tz_posix", cfg.tz_posix);
     cJSON_AddNumberToObject(o, "clock_format", cfg.clock_12h ? 12 : 24);
@@ -342,6 +423,22 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
 
     const cJSON *j_sleep = cJSON_GetObjectItemCaseSensitive(root, "sleep_enabled");
     if (cJSON_IsBool(j_sleep)) storage_sleep_set_enabled(cJSON_IsTrue(j_sleep));
+
+    bool gx_mode_changed = false;
+    const cJSON *j_gx = cJSON_GetObjectItemCaseSensitive(root, "gx_mode");
+    if (j_gx) {
+        if (!cJSON_IsString(j_gx) ||
+            (strcmp(j_gx->valuestring, "shelly") != 0 && strcmp(j_gx->valuestring, "dbus") != 0)) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "gx_mode must be shelly or dbus");
+        }
+        uint8_t nm = strcmp(j_gx->valuestring, "dbus") == 0 ? GX_MODE_DBUS : GX_MODE_SHELLY;
+        gx_mode_changed = (nm != cfg.gx_mode);
+        cfg.gx_mode = nm;
+    }
+
+    const cJSON *j_demo = cJSON_GetObjectItemCaseSensitive(root, "demo_mode");
+    if (cJSON_IsBool(j_demo)) cfg.demo_mode = cJSON_IsTrue(j_demo);
 
     const cJSON *j_cs = cJSON_GetObjectItemCaseSensitive(root, "clock_sync_enable");
     if (cJSON_IsBool(j_cs)) cfg.clock_sync_enable = cJSON_IsTrue(j_cs);
@@ -407,6 +504,7 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
                   app_config_elec_mode_name(cfg.electric_target_mode), cfg.clock_sync_enable ? 1 : 0);
     if (wifi_changed) net_mgr_trigger_reconnect();
     /* Update the Cerbo display only; changing units never writes heater settings. */
+    if (gx_mode_changed) shelly_rpc_set_enabled(cfg.gx_mode == GX_MODE_SHELLY);
     if (unit_changed) shelly_rpc_notify_all();
 
     cJSON *ok = cJSON_CreateObject();
@@ -518,6 +616,35 @@ static esp_err_t handle_api_reboot(httpd_req_t *req)
     return ESP_OK;
 }
 
+
+static esp_err_t send_embedded_txt(httpd_req_t *req, const char *ctype, const char *start, const char *end)
+{
+    size_t len = (size_t)(end - start);
+    if (len > 0 && start[len - 1] == '\0') len--;
+    httpd_resp_set_type(req, ctype);
+    return httpd_resp_send(req, start, (ssize_t)len);
+}
+
+static esp_err_t handle_gx_install(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-shellscript", _binary_install_sh_start, _binary_install_sh_end);
+}
+
+static esp_err_t handle_gx_uninstall(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-shellscript", _binary_uninstall_sh_start, _binary_uninstall_sh_end);
+}
+
+static esp_err_t handle_gx_driver(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-python", _binary_dbus_truma_py_start, _binary_dbus_truma_py_end);
+}
+
+static esp_err_t handle_gx_run(httpd_req_t *req)
+{
+    return send_embedded_txt(req, "text/x-shellscript", _binary_service_run_sh_start, _binary_service_run_sh_end);
+}
+
 esp_err_t web_ui_init(httpd_handle_t server)
 {
     static const httpd_uri_t uris[] = {
@@ -530,6 +657,10 @@ esp_err_t web_ui_init(httpd_handle_t server)
         { .uri = "/api/logs",    .method = HTTP_GET,  .handler = handle_api_logs },
         { .uri = "/api/ota",     .method = HTTP_POST, .handler = handle_api_ota },
         { .uri = "/api/reboot",  .method = HTTP_POST, .handler = handle_api_reboot },
+        { .uri = "/gx/install.sh",    .method = HTTP_GET, .handler = handle_gx_install },
+        { .uri = "/gx/uninstall.sh",  .method = HTTP_GET, .handler = handle_gx_uninstall },
+        { .uri = "/gx/dbus_truma.py", .method = HTTP_GET, .handler = handle_gx_driver },
+        { .uri = "/gx/run",           .method = HTTP_GET, .handler = handle_gx_run },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(server, &uris[i]);

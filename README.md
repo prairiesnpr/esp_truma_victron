@@ -11,7 +11,9 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 - Room and water temperature sensors (Venus OS v3.90 or newer)
 - CP Plus clock sync, 12-hour or 24-hour
 - Web UI, diagnostics page and OTA updates
+- Optional native Venus OS D-Bus driver (stepped Heat/Water switches, Power dropdown, native Room Setpoint, read-only status indicators)
 - Storage sleep while the CP Plus is off
+- Demo mode to simulate a live heater without LIN
 
 ## Screenshots
 
@@ -107,6 +109,27 @@ The room and water temperature sensors need Venus OS v3.90 or newer.
 
 **Truma Room Setpoint** is a slider. The number is the temperature in °C (5–30) or °F (41–86). A positive setpoint also turns room heat on, except during fan-only venting.
 
+## GX mode
+
+Choose **Shelly** (default) or **D-Bus** in the web UI under **Settings & Clock**:
+
+- **Shelly (default):** nothing is installed on the GX. Controls appear as Shelly switches.
+- **D-Bus (optional):** turns off the Shelly RPC endpoints and mDNS so there are no duplicate controls, and uses a small Python service in `/data/truma-victron-dbus/` on the GX. Gives you stepped switches for Heat (Eco / High) and Water (Eco / Hot / Boost), a Power Source dropdown (Gas / Mix / Electric), a native Room Setpoint slider showing live room temperature, read-only status indicators, and native Room/Water temperature sensors.
+
+To install the D-Bus driver on the GX over SSH (persists in `/data` via `/data/rc.local`):
+
+```sh
+wget -qO- http://172.26.26.1/gx/install.sh | sh
+```
+
+To remove it:
+
+```sh
+wget -qO- http://172.26.26.1/gx/uninstall.sh | sh
+```
+
+The web UI shows both commands with copy buttons when D-Bus mode is selected. Because Venus OS's switch API is still evolving in the v3.90 betas, a future Venus update could require a driver update; switching back to Shelly mode always works without touching the GX.
+
 ## Web UI
 
 `http://172.26.26.1/`
@@ -122,7 +145,7 @@ and open `http://localhost:8080/`.
 - Live status and heater controls
 - Temperature unit: °C (default) or °F
 - Clock format: 24-hour (default) or 12-hour
-- Timezone, clock sync, OTA and reboot
+- GX mode (Shelly / D-Bus), storage sleep, demo mode, timezone, clock sync, OTA and reboot
 - Diagnostics: `http://172.26.26.1/diag`
 
 On USB, control requests are accepted only from `172.26.26.0/24`.
@@ -131,7 +154,7 @@ On USB, control requests are accepted only from `172.26.26.0/24`.
 
 Enabled by default. After 10 minutes with the LIN bus silent, the bridge deep-sleeps. It wakes when LIN becomes active, or every 15 minutes for a 30-second check. While asleep it is offline on the GX.
 
-Turn it off with `POST /api/config` and `{"sleep_enabled": false}`. State is shown on `/diag`.
+Toggle it in the web UI under **Settings & Clock** (or via `POST /api/config` with `{"sleep_enabled": false}`). Demo mode suppresses storage sleep while enabled. State is shown on `/diag`.
 
 ## Fairy lights branch
 

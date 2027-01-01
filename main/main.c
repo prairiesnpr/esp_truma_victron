@@ -228,7 +228,7 @@ void app_main(void)
     ESP_ERROR_CHECK(net_mgr_start());
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
-    hcfg.max_uri_handlers = 24;
+    hcfg.max_uri_handlers = 32;
     hcfg.uri_match_fn = httpd_uri_match_wildcard;
     hcfg.stack_size = 8192;
     hcfg.lru_purge_enable = true;

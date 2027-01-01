@@ -39,6 +39,11 @@ idf_component_register(
     SRCS ${bridge_srcs}
     INCLUDE_DIRS "."
     REQUIRES ${bridge_reqs}
+    EMBED_TXTFILES
+        "../gx/install.sh"
+        "../gx/uninstall.sh"
+        "../gx/dbus_truma.py"
+        "../gx/service_run.sh"
 )
 
 # Always regenerate the commit before compiling, even for incremental builds.

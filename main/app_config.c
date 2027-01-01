@@ -30,6 +30,8 @@ static void set_defaults(app_config_t *c)
     c->last_room_target_c = 20;
     c->electric_target_mode = ELEC_MODE_MIX2;
     c->clock_sync_enable = true;
+    c->gx_mode = GX_MODE_SHELLY;
+    c->demo_mode = false;
     strlcpy(c->tz_posix, CONFIG_BRIDGE_DEFAULT_TZ, sizeof(c->tz_posix));
 }
 
@@ -57,6 +59,12 @@ esp_err_t app_config_init(void)
         if (nvs_get_u8(h, "clk_sync", &u8) == ESP_OK) {
             s_cfg.clock_sync_enable = (u8 != 0);
         }
+        if (nvs_get_u8(h, "gx_mode", &u8) == ESP_OK && u8 <= GX_MODE_DBUS) {
+            s_cfg.gx_mode = u8;
+        }
+        if (nvs_get_u8(h, "demo_mode", &u8) == ESP_OK) {
+            s_cfg.demo_mode = (u8 != 0);
+        }
         size_t len = sizeof(s_cfg.tz_posix);
         nvs_get_str(h, "tz", s_cfg.tz_posix, &len);
         len = sizeof(s_cfg.wifi_ssid);
@@ -70,9 +78,11 @@ esp_err_t app_config_init(void)
 
     if (!s_cfg.tz_posix[0]) strlcpy(s_cfg.tz_posix, CONFIG_BRIDGE_DEFAULT_TZ, sizeof(s_cfg.tz_posix));
     apply_timezone(s_cfg.tz_posix);
-    ESP_LOGI(TAG, "Config loaded: last_room=%uC elec=%s clk_sync=%d tz=%s",
+    ESP_LOGI(TAG, "Config loaded: last_room=%uC elec=%s gx=%s demo=%d clk_sync=%d tz=%s",
              s_cfg.last_room_target_c,
              app_config_elec_mode_name(s_cfg.electric_target_mode),
+             app_config_gx_mode_name(s_cfg.gx_mode),
+             s_cfg.demo_mode ? 1 : 0,
              s_cfg.clock_sync_enable ? 1 : 0,
              s_cfg.tz_posix);
     return ESP_OK;
@@ -96,6 +106,7 @@ esp_err_t app_config_save(const app_config_t *cfg)
     if (c.last_room_target_c < 5) c.last_room_target_c = 5;
     if (c.last_room_target_c > 30) c.last_room_target_c = 30;
     if (c.electric_target_mode > ELEC_MODE_EL2) c.electric_target_mode = ELEC_MODE_MIX2;
+    if (c.gx_mode > GX_MODE_DBUS) c.gx_mode = GX_MODE_SHELLY;
     if (!c.tz_posix[0]) strlcpy(c.tz_posix, CONFIG_BRIDGE_DEFAULT_TZ, sizeof(c.tz_posix));
 
     nvs_handle_t h;
@@ -107,6 +118,8 @@ esp_err_t app_config_save(const app_config_t *cfg)
     nvs_set_u8(h, "temp_f", c.temp_fahrenheit ? 1 : 0);
     nvs_set_u8(h, "clk_12h", c.clock_12h ? 1 : 0);
     nvs_set_u8(h, "clk_sync", c.clock_sync_enable ? 1 : 0);
+    nvs_set_u8(h, "gx_mode", c.gx_mode);
+    nvs_set_u8(h, "demo_mode", c.demo_mode ? 1 : 0);
     nvs_set_str(h, "tz", c.tz_posix);
     nvs_set_str(h, "ssid", c.wifi_ssid);
     nvs_set_str(h, "pass", c.wifi_pass);
@@ -140,4 +153,19 @@ const char *app_config_elec_mode_name(uint8_t mode)
         case ELEC_MODE_EL2:  return "EL 2 (1800W)";
         default:             return "Mix 2 (1800W)";
     }
+}
+
+const char *app_config_gx_mode_name(uint8_t mode)
+{
+    return (mode == GX_MODE_DBUS) ? "dbus" : "shelly";
+}
+
+bool app_config_is_dbus_mode(void)
+{
+    return s_cfg.gx_mode == GX_MODE_DBUS;
+}
+
+bool app_config_is_demo_mode(void)
+{
+    return s_cfg.demo_mode;
 }
