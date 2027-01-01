@@ -36,7 +36,9 @@ static void set_defaults(app_config_t *c)
     c->freeze_risk_c = 5.0f;
     c->freezing_c = 0.0f;
     c->heater_diesel = false;
-    c->notify_mask = 0xFF;
+    c->notify_mask = 0x1FF;
+    c->room_timeout_min = 60;
+    c->room_tolerance_c = 1.0f;
     strlcpy(c->tz_posix, CONFIG_BRIDGE_DEFAULT_TZ, sizeof(c->tz_posix));
 }
 
@@ -76,7 +78,15 @@ esp_err_t app_config_init(void)
         if (nvs_get_i32(h, "freezing", &ti) == ESP_OK && ti >= -3000 && ti <= 2000)
             s_cfg.freezing_c = ti / 100.0f;
         if (nvs_get_u8(h, "diesel", &u8) == ESP_OK) s_cfg.heater_diesel = (u8 != 0);
-        if (nvs_get_u8(h, "notify_mask", &u8) == ESP_OK) s_cfg.notify_mask = u8;
+        if (nvs_get_u8(h, "notify_mask", &u8) == ESP_OK) s_cfg.notify_mask = u8 | (1U << 8);
+        if (nvs_get_u8(h, "n_room_late", &u8) == ESP_OK) {
+            if (u8) s_cfg.notify_mask |= (1U << 8);
+            else s_cfg.notify_mask &= ~(1U << 8);
+        }
+        if (nvs_get_i32(h, "room_timeout", &ti) == ESP_OK && ti >= 1 && ti <= 1440)
+            s_cfg.room_timeout_min = (uint16_t)ti;
+        if (nvs_get_i32(h, "room_tol", &ti) == ESP_OK && ti >= 10 && ti <= 2000)
+            s_cfg.room_tolerance_c = ti / 100.0f;
         size_t len = sizeof(s_cfg.tz_posix);
         nvs_get_str(h, "tz", s_cfg.tz_posix, &len);
         len = sizeof(s_cfg.wifi_ssid);
@@ -136,6 +146,9 @@ esp_err_t app_config_save(const app_config_t *cfg)
     nvs_set_i32(h, "freezing", (int32_t)lroundf(c.freezing_c * 100.0f));
     nvs_set_u8(h, "diesel", c.heater_diesel ? 1 : 0);
     nvs_set_u8(h, "notify_mask", (uint8_t)c.notify_mask);
+    nvs_set_u8(h, "n_room_late", (c.notify_mask & (1U << 8)) ? 1 : 0);
+    nvs_set_i32(h, "room_timeout", c.room_timeout_min);
+    nvs_set_i32(h, "room_tol", (int32_t)lroundf(c.room_tolerance_c * 100.0f));
     nvs_set_str(h, "tz", c.tz_posix);
     nvs_set_str(h, "ssid", c.wifi_ssid);
     nvs_set_str(h, "pass", c.wifi_pass);

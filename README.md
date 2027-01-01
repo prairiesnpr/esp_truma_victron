@@ -163,15 +163,17 @@ Both modes show active notifications and a recent-events history in the bridge w
 
 | Level | Notifications |
 |---|---|
-| Info | **Water hot** (water reaches its temperature after being turned on), **Room at setpoint** (room reaches the setpoint after heat is turned on), **Heater link restored** (after a real LIN dropout; routine storage-sleep wakes are ignored) |
-| Warning | Truma **W** warning codes, **Freeze risk** (room or water below 5 °C / 41 °F by default while its heat is off), **Heater link lost** (CP Plus stops answering and the bridge is not in storage sleep) |
+| Info | **Water hot** (water reaches its temperature after being turned on), **Heater link restored** (after a real LIN dropout; routine storage-sleep wakes are ignored) |
+| Warning | Truma **W** warning codes, **Freeze risk** (room or water below 5 °C / 41 °F by default while its heat is off), **Heater link lost** (CP Plus stops answering and the bridge is not in storage sleep), **Room not reaching setpoint** (heat is on and the room stays more than 1 °C below the setpoint for 60 continuous minutes by default) |
 | Alarm | Truma **E** fault codes, **Freezing** (room below 0 °C / 32 °F by default, whether heat is on or off) |
+
+The **Room not reaching setpoint** timer starts when heat turns on or the setpoint is raised, and restarts if the room comes within tolerance. The warning clears when the room is within tolerance or heat turns off. Its timeout (1–1440 minutes) and tolerance are editable under **Notification settings** and saved in NVS. The tolerance is shown as a temperature difference in the selected unit (1 °C = 1.8 °F). JSON API settings are `room_timeout_min` and `room_tolerance_c`.
 
 Both freeze thresholds are editable in the web UI in the selected unit, and each notification type can be enabled or disabled. Truma codes are translated using the [Truma CP plus operating instructions](https://www.truma.com/download/cp-plus-operating-instructions-3/?wpdmdl=51132) (34020-01385, 11/2022); choose Combi / Combi E or Combi D / Combi D E in the web UI. Unknown codes are shown with their W or E code. Info notifications clear after two minutes or when the corresponding heat is turned off.
 
 ## Demo mode
 
-Enable **Demo mode** under **Settings & Clock** and save. The bridge simulates a live Truma without LIN, shows **DEMO**, and suppresses storage sleep. It is off by default. In Demo mode, **Simulate error** can test a Truma warning or fault, freeze risk, freezing, or a lost heater link; turn the toggle off to clear the simulated condition.
+Enable **Demo mode** under **Settings & Clock** and save. The bridge simulates a live Truma without LIN, shows **DEMO**, and suppresses storage sleep. It is off by default. In Demo mode, **Simulate error** can test a Truma warning or fault, freeze risk, freezing, a lost heater link, or **Room not reaching setpoint**; the last option simulates a room below the setpoint and raises the warning after 10 seconds if heat is on; turn the toggle off to clear the simulated condition.
 
 On USB, control requests are accepted only from `172.26.26.0/24`.
 

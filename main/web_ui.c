@@ -64,7 +64,7 @@ static const char INDEX_HTML[] =
 "<div class='row' id='simRow' style='display:none;margin-bottom:0'><label><input type='checkbox' id='simErr' onchange='simulate()'> Simulate error</label>"
 "<select id='simChoice' onchange='if(document.getElementById(\"simErr\").checked)simulate()'>"
 "<option value='1'>Warning W255</option><option value='2' id='simFault'>Fault E517</option>"
-"<option value='3'>Freeze risk</option><option value='4'>Freezing</option><option value='5'>Heater link lost</option>"
+"<option value='3'>Freeze risk</option><option value='4'>Freezing</option><option value='5'>Heater link lost</option><option value='6'>Room not reaching setpoint (10 s)</option>"
 "</select></div>"
 "</div>"
 "<h2>Truma</h2><div class='card'>"
@@ -114,6 +114,8 @@ static const char INDEX_HTML[] =
 "<div class='row'><span class='lbl'>Heater type:</span><select id='heaterType'><option value='gas'>Combi / Combi E (gas)</option><option value='diesel'>Combi D / Combi D E (diesel)</option></select></div>"
 "<div class='row'><span class='lbl'>Freeze risk below:</span><input type='number' step='0.1' id='freezeRisk' style='width:100px'><span class='thresholdUnit'></span></div>"
 "<div class='row'><span class='lbl'>Freezing below (room):</span><input type='number' step='0.1' id='freezing' style='width:100px'><span class='thresholdUnit'></span></div>"
+"<div class='row'><label class='lbl' for='roomTimeout'>Room not reaching setpoint after:</label><input type='number' min='1' max='1440' step='1' id='roomTimeout' style='width:100px'><span>minutes</span></div>"
+"<div class='row'><label class='lbl' for='roomTolerance'>Room setpoint tolerance:</label><input type='number' step='0.1' id='roomTolerance' style='width:100px'><span id='roomToleranceUnit'></span></div>"
 "<div id='notifyToggles'></div>"
 "<div class='row'><button onclick='saveCfg()'>Save Settings</button><span id='cfgMsg' class='lbl'></span></div>"
 "</div>"
@@ -167,10 +169,11 @@ static const char INDEX_HTML[] =
 "document.getElementById('sysInfo').textContent=st.transport+' | '+st.ip+' | '+st.shelly_id+' | FW '+st.fw;"
 "}catch(e){console.error(e);}}"
 "function toggleGxHelp(){document.getElementById('dbusBox').style.display=document.getElementById('gxMode').value==='dbus'?'block':'none';}"
-"let thresholds={freezeRisk:5,freezing:0},thresholdUnit='C',simBusy=false;"
+"let thresholds={freezeRisk:5,freezing:0,roomTolerance:1},thresholdUnit='C',simBusy=false;"
 "const el=id=>document.getElementById(id);"
 "function showThresholds(u){"
 "for(const k of ['freezeRisk','freezing']){const v=thresholds[k];el(k).value=String(Math.round((u=='F'?v*9/5+32:v)*10)/10);}"
+"el('roomTolerance').value=String(Math.round((u=='F'?thresholds.roomTolerance*9/5:thresholds.roomTolerance)*10)/10);el('roomToleranceUnit').textContent=u=='F'?'\u00b0F':'\u00b0C';"
 "thresholdUnit=u;document.querySelectorAll('.thresholdUnit').forEach(x=>x.textContent=u=='F'?'\u00b0F':'\u00b0C');"
 "}"
 "function readThresholds(){"
@@ -181,6 +184,12 @@ static const char INDEX_HTML[] =
 "const shown=Math.round((thresholdUnit=='F'?thresholds[k]*9/5+32:thresholds[k])*10)/10;"
 "if(Number(raw)!==shown)thresholds[k]=Math.round(v*100)/100;"
 "}"
+"const rawTime=el('roomTimeout').value,minutes=Number(rawTime);"
+"if(rawTime===''||!Number.isInteger(minutes)||minutes<1||minutes>1440)throw new Error('Enter a room timeout from 1 to 1440 minutes');"
+"const rawTol=el('roomTolerance').value;let tol=Number(rawTol);"
+"if(rawTol===''||!Number.isFinite(tol))throw new Error('Enter a room setpoint tolerance');"
+"const shownTol=Math.round((thresholdUnit=='F'?thresholds.roomTolerance*9/5:thresholds.roomTolerance)*10)/10;"
+"if(tol!==shownTol){if(thresholdUnit=='F')tol=tol*5/9;if(tol<0.1||tol>20)throw new Error(thresholdUnit=='F'?'Room tolerance must be between 0.2 and 36 F':'Room tolerance must be between 0.1 and 20 C');thresholds.roomTolerance=Math.round(tol*100)/100;}"
 "}"
 "function noteTime(n){"
 "if(n.time>1700000000)return new Date(n.time*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});"
@@ -211,7 +220,7 @@ static const char INDEX_HTML[] =
 "simBusy=false;refresh();"
 "}"
 "function loadNotificationCfg(c){"
-"thresholds={freezeRisk:Number(c.freeze_risk_c),freezing:Number(c.freezing_c)};"
+"thresholds={freezeRisk:Number(c.freeze_risk_c),freezing:Number(c.freezing_c),roomTolerance:Number(c.room_tolerance_c)};el('roomTimeout').value=String(c.room_timeout_min);"
 "showThresholds(c.temp_unit=='F'?'F':'C');"
 "el('heaterType').value=c.heater_type||'gas';"
 "const box=el('notifyToggles');box.textContent='';"
@@ -225,7 +234,7 @@ static const char INDEX_HTML[] =
 "function notificationCfg(){"
 "readThresholds();const enabled={};"
 "document.querySelectorAll('[data-notify]').forEach(x=>enabled[x.dataset.notify]=x.checked);"
-"return {freeze_risk_c:thresholds.freezeRisk,freezing_c:thresholds.freezing,heater_type:el('heaterType').value,notify_enabled:enabled,"
+"return {room_timeout_min:Number(el('roomTimeout').value),room_tolerance_c:thresholds.roomTolerance,freeze_risk_c:thresholds.freezeRisk,freezing_c:thresholds.freezing,heater_type:el('heaterType').value,notify_enabled:enabled,"
 "gx_mode:el('gxMode').value,demo_mode:el('demoMode').checked,sleep_enabled:el('sleepEn').checked};"
 "}"
 "el('tempUnit').addEventListener('change',()=>{try{readThresholds();}catch(e){}showThresholds(el('tempUnit').value);});"
@@ -409,7 +418,7 @@ static esp_err_t handle_api_control(httpd_req_t *req)
     const cJSON *j_sim = cJSON_GetObjectItemCaseSensitive(root, "demo_simulation");
     if (j_sim) {
         if (!cJSON_IsNumber(j_sim) || j_sim->valuedouble != (double)j_sim->valueint ||
-            j_sim->valueint < DEMO_SIM_NONE || j_sim->valueint > DEMO_SIM_LINK) {
+            j_sim->valueint < DEMO_SIM_NONE || j_sim->valueint > DEMO_SIM_ROOM) {
             cJSON_Delete(root);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid demo_simulation");
         }

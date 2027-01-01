@@ -247,6 +247,8 @@ class VenusNotifications:
             if not clear:
                 for n in st.get("notifications") or []:
                     key = str(n.get("key", ""))
+                    if key == "room_setpoint":
+                        continue
                     trigger = f"{self.PREFIX}{key}"
                     text = str(n.get("text", "")).replace("\t", " ").replace("\n", " ")
                     level = str(n.get("level", "info"))

@@ -73,7 +73,8 @@ enum {
     DEMO_SIM_FAULT = 2,
     DEMO_SIM_FREEZE_RISK = 3,
     DEMO_SIM_FREEZING = 4,
-    DEMO_SIM_LINK = 5
+    DEMO_SIM_LINK = 5,
+    DEMO_SIM_ROOM = 6
 };
 esp_err_t truma_lin_set_demo_simulation(int mode);
 int truma_lin_demo_simulation(void);

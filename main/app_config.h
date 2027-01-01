@@ -27,6 +27,8 @@ typedef struct {
     float freeze_risk_c;             /* default 5 C */
     float freezing_c;                /* default 0 C */
     bool heater_diesel;              /* false = Combi / Combi E */
+    uint16_t room_timeout_min;       /* default 60 minutes */
+    float room_tolerance_c;          /* temperature difference, default 1 C */
     uint32_t notify_mask;            /* enabled notification bits */
     char tz_posix[64];               /* POSIX TZ string */
     char wifi_ssid[33];              /* WiFi STA SSID (used when BRIDGE_NET_WIFI) */

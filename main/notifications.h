@@ -7,13 +7,14 @@
 
 enum {
     NOTIF_WATER_HOT = 0,
-    NOTIF_ROOM_SETPOINT,
+    NOTIF_RESERVED_1,       /* Preserve saved notification bit positions. */
     NOTIF_LINK_RESTORED,
     NOTIF_TRUMA_WARNING,
     NOTIF_FREEZE_RISK,
     NOTIF_LINK_LOST,
     NOTIF_TRUMA_FAULT,
     NOTIF_FREEZING,
+    NOTIF_ROOM_NOT_REACHING,
     NOTIF_COUNT
 };
 #define NOTIF_ALL_ENABLED ((1U << NOTIF_COUNT) - 1U)
