@@ -11,11 +11,13 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 - Notifications with translated Truma warning and fault codes
 - CP Plus clock sync, 12-hour or 24-hour
 - Web UI for all settings, diagnostics page and OTA updates
-- Optional native Venus OS D-Bus driver (Heat, Water and Power dropdowns, native Room Setpoint, read-only status)
+- Optional native Venus OS D-Bus driver (Heat, Water and Power dropdowns, native Room Setpoint, combined read-only Status)
 - Storage sleep while the CP Plus is off
 - Demo mode to simulate a live heater without LIN
 
 ## Screenshots
+
+These images show the controls in **Shelly mode**. For D-Bus mode, see [GX mode](#gx-mode).
 
 <img src="docs/images/gx-truma-heat-power.png" width="720" alt="GX Switch pane showing the Truma Heat and Truma Power cards">
 
@@ -32,9 +34,6 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 <img src="docs/images/gx-truma-temperatures.png" width="720" alt="GX temperature levels showing the Truma Room and Truma Water sensors">
 
 *GX temperature levels: **Truma Room** and **Truma Water**.*
-
-<!-- D-Bus GX screenshot: placeholder for a new screenshot -->
-*D-Bus GX screenshot: to be added.*
 
 ## Parts
 
@@ -117,7 +116,7 @@ The room and water temperature sensors need Venus OS v3.90 or newer.
 Choose **Shelly** (default) or **D-Bus** in the web UI under **Settings & Clock**:
 
 - **Shelly (default):** nothing is installed on the GX. Controls appear as Shelly switches.
-- **D-Bus (optional):** turns off the Shelly RPC endpoints and mDNS so there are no duplicate controls, and uses a small Python service in `/data/truma-victron-dbus/` on the GX. Gives you dropdowns for Heat (Off / Eco / High), Water (Off / Eco / Hot / Boost) and Power Source (Gas / Mix / Electric), a native Room Setpoint slider showing live room temperature, read-only status indicators, and native Room/Water temperature sensors.
+- **D-Bus (optional):** turns off the Shelly RPC endpoints and mDNS so there are no duplicate controls, and uses a small Python service in `/data/truma-victron-dbus/` on the GX. Gives you dropdowns for Heat (Off / Eco / High), Water (Off / Eco / Hot / Boost) and Power Source (Gas / Mix / Electric), a native Room Setpoint slider showing live room temperature, a single read-only Status indicator, and native Room/Water temperature sensors.
 
 To install the D-Bus driver on the GX over SSH (persists in `/data` via `/data/rc.local`):
 
@@ -138,6 +137,10 @@ Venus OS sorts groups and controls alphabetically. The numbers before the Truma 
 | Group | Controls |
 |---|---|
 | **Truma** | 1 Heat (Off / Eco / High), 2 Room Setpoint, 3 Vent, 4 Water (Off / Eco / Hot / Boost), 5 Power Source, 6 Status |
+
+<img src="docs/images/gx-dbus-truma.png" width="720" alt="D-Bus GX Truma group showing Heat, Room Setpoint, Vent, Water, Power Source and Status">
+
+*D-Bus mode: the single **Truma** group with its six controls, shown in Demo mode.*
 
 Room heat turns off only when explicitly switched off; the last setpoint is remembered and restored when heat is turned back on. Run the install command again after a firmware update to update the driver already installed on the GX.
 
@@ -190,8 +193,8 @@ The `fairy-lights` branch adds control of iDeal LED Bluetooth string lights (on/
 ## Limitations
 
 - Tested only with a Truma Combi and an iNet-ready CP Plus.
-- Modes are separate Shelly switches, not one selector.
-- The GX setpoint slider shows a percentage-style number that stands for the temperature.
+- In Shelly mode, controls are separate Shelly switches, not one selector.
+- In Shelly mode, the GX setpoint slider shows a percentage-style number that stands for the temperature.
 - Temperature sensors need Venus OS v3.90 or newer.
 - The CP Plus ignores a heater command sent before it has reported its status. The bridge waits for that status.
 - On Venus OS 3.87, Shelly components that share an id collide. The setpoint uses `light:5`.
