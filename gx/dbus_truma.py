@@ -50,9 +50,9 @@ STATUS_LABELS = [
     "Demo: Heating",
     "Demo: At Temp",
     "Demo: Venting",
+    "Demo: Error",
 ]
 BURNER_LABELS = ["Off", "Gas", "Electric", "Mix"]
-ERROR_LABELS = ["OK", "Fault"]
 
 STATUS_OFF = 0x00
 STATUS_ON = 0x09
@@ -87,6 +87,190 @@ def light_controls_to_rgb(vals):
     return int(round(rf * 255)), int(round(gf * 255)), int(round(bf * 255)), v_pct
 
 
+# Source: Truma CP plus operating instructions, document 34020-01385, 01, 11/2022,
+# section 13.1 Heater Combi / Combi E (H), pp. 57-59, and
+# section 13.2 Heater Combi D / Combi D E (H), pp. 59-62.
+# https://www.truma.com/download/cp-plus-operating-instructions-3/?wpdmdl=51132
+TRUMA_GAS_CODES = {
+    17: ("W", "Water overheat condition"),
+    18: ("W", "Air overheat condition"),
+    24: ("W", "Imminent low voltage: battery voltage too low (below 10.4 V)"),
+    29: ("E", "Power consumption of the FrostControl heating element too high"),
+    42: ("W", "Window switch detects open window"),
+    43: ("E", "12 V power supply faulty (overvoltage)"),
+    45: ("W", "230 V power supply faulty"),
+    111: ("E", "Fault in the electronics"),
+    112: ("E", "Flame out or not detected, flame unstable, or gas supply interrupted"),
+    121: ("E", "Flame out or not detected, flame unstable, or gas supply interrupted"),
+    122: ("E", "Flame out or not detected, flame unstable, or gas supply interrupted"),
+    202: ("E", "Flame out or not detected, flame unstable, or gas supply interrupted"),
+    211: ("E", "Flame out or not detected, flame unstable, or gas supply interrupted"),
+    212: ("E", "Flame out or not detected, flame unstable, or gas supply interrupted"),
+    255: ("W", "Heater has no 12 V power supply or no connection to control panel"),
+    301: ("W", "12 V power supply faulty (overvoltage)"),
+    302: ("W", "12 V power supply faulty (low voltage)"),
+    303: ("W", "Risk of low voltage: battery voltage too low (below 10.4 V)"),
+    401: ("W", "Hot water mode with empty water container"),
+    402: ("W", "Air overheat condition"),
+    407: ("W", "230 V power supply faulty"),
+    408: ("W", "Gas supply interrupted in mixed mode"),
+    411: ("W", "Risk of low voltage: battery voltage too low (below 10.4 V)"),
+    412: ("W", "Window switch detects open window"),
+    417: ("W", "12 V power supply faulty (overvoltage)"),
+    418: ("W", "12 V power supply faulty (low voltage)"),
+    507: ("E", "Gas supply interrupted"),
+    516: ("E", "Gas supply interrupted"),
+    517: ("E", "Gas supply interrupted"),
+    607: ("E", "Maximum number of fault resets reached; heater is blocked"),
+    621: ("E", "Room temperature sensor or cable faulty"),
+    624: ("E", "FrostControl heating element has a short circuit"),
+    632: ("E", "230 V overheating protection has triggered"),
+}
+
+TRUMA_DIESEL_CODES = {
+    111: ("E", "Room temperature sensor or cable faulty"),
+    121: ("E", "Interruption in the metering pump - temperature switch has triggered"),
+    122: ("E", "Lack of fuel due to low tank level, empty tank, or vehicle on a slope"),
+    131: ("E", "No connection between heater and control panel"),
+    132: ("E", "FrostControl heating element has a short circuit"),
+    150: ("W", "Warm air temperature exceeded"),
+    151: ("W", "Water temperature exceeded in heater mode"),
+    152: ("E", "Water temperature exceeded in hot water mode"),
+    160: ("W", "12 V power supply faulty (low voltage)"),
+    161: ("W", "12 V power supply faulty (low voltage)"),
+    162: ("E", "Window above cowl open (window switch)"),
+    163: ("W", "One of the temperature switches has opened"),
+    164: ("W", "230 V power supply faulty"),
+    170: ("W", "Imminent low voltage (below 11.5 V)"),
+    255: ("W", "No connection between heater and control panel or heater has no 12 V power supply"),
+    301: ("W", "12 V power supply faulty (overvoltage)"),
+    302: ("W", "12 V power supply faulty (low voltage)"),
+    303: ("W", "Risk of low voltage: battery voltage too low (below 10.8 V)"),
+    411: ("W", "Risk of low voltage: battery voltage too low (below 10.8 V)"),
+    417: ("W", "12 V power supply faulty (overvoltage)"),
+    418: ("W", "12 V power supply faulty (low voltage)"),
+    423: ("W", "Initial filling required (filling function at initial start-up)"),
+    424: ("W", "Initial filling active"),
+    540: ("E", "12 V power supply faulty (overvoltage)"),
+    541: ("E", "12 V power supply faulty (low voltage)"),
+    560: ("E", "Heater will not start"),
+    561: ("E", "Cannot restart heater; operating lock is activated"),
+    565: ("E", "Heater will not start, flame repeatedly not detected"),
+}
+
+def truma_error(code, operating_status=0, diesel=False):
+    """Return (class, text). LIN 0x33 carries only the numeric fault code."""
+    code = int(code or 0)
+    if not code:
+        return ("W", "Truma warning") if operating_status == 1 else ("", "")
+    primary, other = (TRUMA_DIESEL_CODES, TRUMA_GAS_CODES) if diesel else (TRUMA_GAS_CODES, TRUMA_DIESEL_CODES)
+    if code in primary:
+        cls, text = primary[code]
+        return cls, f"{cls}{code}: {text}"
+    if code in other:
+        cls, text = other[code]
+        suffix = "Combi / Combi E" if diesel else "Combi D / Combi D E"
+        return cls, f"{cls}{code}: {text} ({suffix})"
+    cls = "W" if operating_status == 1 else "E"
+    return cls, (f"Truma warning W{code}" if cls == "W" else f"Truma error E{code}")
+
+
+class VenusNotifications:
+    """Venus does not monitor alarms on switch services. Use its platform
+    notification API, which supports info, warning and alarm text."""
+
+    SERVICE = "com.victronenergy.switch.truma"
+    PREFIX = "/truma/"
+
+    def __init__(self):
+        self.bus = dbus.SystemBus(private=True)
+        self.last_error = None
+
+    def _item(self, path):
+        obj = self.bus.get_object("com.victronenergy.platform", path)
+        return dbus.Interface(obj, "com.victronenergy.BusItem")
+
+    def _list(self):
+        values = self._item("/Notifications").GetValue(timeout=3)
+        result = {}
+        for key, value in values.items():
+            key = str(key)
+            if "/" not in key:
+                continue
+            idx, field = key.split("/", 1)
+            if idx.isdigit():
+                result.setdefault(int(idx), {})[field] = value
+        return result
+
+    def own(self):
+        found = []
+        for idx, n in self._list().items():
+            if (str(n.get("Service", "")) == self.SERVICE and
+                    str(n.get("Trigger", "")).startswith(self.PREFIX) and
+                    int(n.get("Active", 0) or 0)):
+                found.append((idx, n))
+        return found
+
+    def clear_item(self, idx, n):
+        # Indices are reused when Venus drops old notifications; verify identity.
+        path = f"/Notifications/{idx}"
+        if (str(self._item(path + "/Service").GetValue(timeout=3)) != self.SERVICE or
+                str(self._item(path + "/Trigger").GetValue(timeout=3)) != str(n.get("Trigger", ""))):
+            return
+        self._item(path + "/Active").SetValue(dbus.Int32(0), timeout=3)
+        self._item(path + "/Acknowledged").SetValue(dbus.Int32(1), timeout=3)
+
+    def sync(self, st, clear=False):
+        try:
+            desired = {}
+            if not clear:
+                for n in st.get("notifications") or []:
+                    key = str(n.get("key", ""))
+                    trigger = f"{self.PREFIX}{key}"
+                    text = str(n.get("text", "")).replace("\t", " ").replace("\n", " ")
+                    level = str(n.get("level", "info"))
+                    if key in ("truma_warning", "truma_fault"):
+                        cls, translated = truma_error(
+                            st.get("error_code", 0), int(st.get("operating_status", 0)),
+                            bool(st.get("heater_diesel", 0)))
+                        if cls:
+                            text = ("DEMO: " if st.get("demo_mode") else "") + translated
+                            level = "warning" if cls == "W" else "alarm"
+                    typ = {"warning": 0, "alarm": 1, "info": 2}.get(level, 2)
+                    desired[trigger] = (typ, text)
+            elif st is None:
+                pass
+
+            existing = self.own()
+            kept = set()
+            for idx, n in existing:
+                trigger = str(n.get("Trigger", ""))
+                want = desired.get(trigger)
+                have = (int(n.get("Type", 0)), str(n.get("Description", "")))
+                if want is not None and want == have and trigger not in kept:
+                    kept.add(trigger)
+                else:
+                    self.clear_item(idx, n)
+
+            for trigger, (typ, text) in desired.items():
+                if trigger in kept:
+                    continue
+                name = "Truma (DEMO)" if st and st.get("demo_mode") else "Truma"
+                payload = "\t".join([str(typ), name, text, self.SERVICE, trigger])
+                result = int(self._item("/Notifications/Inject").SetValue(dbus.String(payload), timeout=3))
+                if result < 0:
+                    raise RuntimeError(f"Venus rejected notification ({result})")
+            self.last_error = None
+        except Exception as e:
+            msg = str(e)
+            if msg != self.last_error:
+                LOG.warning("Venus notification sync failed: %s", msg)
+                self.last_error = msg
+
+    def clear(self):
+        self.sync({}, clear=True)
+
+
 class TrumaDbusDriver:
     def __init__(self, bus):
         self.bus = bus
@@ -97,6 +281,8 @@ class TrumaDbusDriver:
         self.last_water_step = 1
         self.last_status = {}
 
+        self.notifications = VenusNotifications()
+        self.offline_count = 0
         self.sw = self._create_switch_service()
         self.temp_room = self._create_temp_service(
             "com.victronenergy.temperature.truma_room", 101, "Truma Room", 3
@@ -158,21 +344,20 @@ class TrumaDbusDriver:
         svc.add_path("/DeviceInstance", 100)
         svc.add_path("/ProductId", 0xC01A)
         svc.add_path("/ProductName", "Truma Combi")
-        svc.add_path("/CustomName", "Truma Combi", writeable=True)
+        svc.add_path("/CustomName", "Truma", writeable=True)
         svc.add_path("/FirmwareVersion", "")
         svc.add_path("/Connected", 0)
         svc.add_path("/State", 0x100)
-        svc.add_path("/Alarms/HeaterError", 0)
 
         # 1. Heat stepped switch: Off | 1 Eco · 2 High
-        p = self._add_switch_common(svc, "heat", "Heat (1 Eco · 2 High)", 4, 1 << 4)
+        p = self._add_switch_common(svc, "heat", "Heat (Eco / High)", 4, 1 << 4, group="Truma Heat")
         svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_heat_state)
         svc.add_path(f"{p}/Dimming", 1, writeable=True, onchangecallback=self._on_heat_step)
         svc.add_path(f"{p}/Settings/DimmingMax", 2)
         svc.add_path(f"{p}/Settings/Labels", ["Off", "Eco", "High"])
 
         # 2. Room temperature setpoint (5-30 C, shows live room temp)
-        p = self._add_switch_common(svc, "room_setpoint", "Room Setpoint", 3, 1 << 3)
+        p = self._add_switch_common(svc, "room_setpoint", "Room Setpoint", 3, 1 << 3, group="Truma Heat")
         svc.add_path(f"{p}/State", 0)
         svc.add_path(f"{p}/Dimming", 20.0, writeable=True, onchangecallback=self._on_room_setpoint)
         svc.add_path(f"{p}/Measurement", None)
@@ -182,25 +367,24 @@ class TrumaDbusDriver:
         svc.add_path(f"{p}/Settings/Decimals", 0)
 
         # 3. Water stepped switch: Off | 1 Eco · 2 Hot · 3 Boost
-        p = self._add_switch_common(svc, "water", "Water (1 Eco · 2 Hot · 3 Boost)", 4, 1 << 4)
+        p = self._add_switch_common(svc, "water", "Water", 4, 1 << 4, group="Truma Water")
         svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_water_state)
         svc.add_path(f"{p}/Dimming", 1, writeable=True, onchangecallback=self._on_water_step)
         svc.add_path(f"{p}/Settings/DimmingMax", 3)
         svc.add_path(f"{p}/Settings/Labels", ["Off", "Eco", "Hot", "Boost"])
 
         # 4. Power source dropdown
-        p = self._add_switch_common(svc, "power", "Power Source", 6, 1 << 6)
+        p = self._add_switch_common(svc, "power", "Power Source", 6, 1 << 6, group="Truma Power")
         svc.add_path(f"{p}/Dimming", 0, writeable=True, onchangecallback=self._on_power_source)
         svc.add_path(f"{p}/Settings/Labels", POWER_LABELS)
 
         # 5. Vent toggle
-        p = self._add_switch_common(svc, "vent", "Vent", 1, 1 << 1)
+        p = self._add_switch_common(svc, "vent", "Vent", 1, 1 << 1, group="Truma Heat")
         svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_vent_state)
 
         # Read-only status indicators (GenericInput)
-        self._add_generic_input(svc, "status", "Heater Status", "State", STATUS_LABELS)
-        self._add_generic_input(svc, "burner", "Active Burner", "Source", BURNER_LABELS)
-        self._add_generic_input(svc, "error", "Heater Error", "Fault", ERROR_LABELS)
+        self._add_generic_input(svc, "status", "Heater Status", "State", STATUS_LABELS, group="Truma Status")
+        self._add_generic_input(svc, "burner", "Running Burner", "Source", BURNER_LABELS, group="Truma Power")
 
         svc.register()
         return svc
@@ -228,7 +412,7 @@ class TrumaDbusDriver:
             onchangecallback=self._on_fairy_color,
         )
 
-        p = self._add_switch_common(svc, "fairy_christmas", "Christmas", 1, 1 << 1, group="Fairy Lights")
+        p = self._add_switch_common(svc, "fairy_christmas", "Preset: Christmas", 1, 1 << 1, group="Fairy Lights")
         svc.add_path(f"{p}/State", 0, writeable=True, onchangecallback=self._on_fairy_xmas)
         svc.register()
         return svc
@@ -312,6 +496,7 @@ class TrumaDbusDriver:
     # ---- Polling & state sync ----
 
     def _mark_offline(self):
+        self.offline_count += 1
         if self.online is not False:
             LOG.info("Bridge at %s unreachable (asleep or disconnected)", BRIDGE_URL)
             self.online = False
@@ -324,9 +509,6 @@ class TrumaDbusDriver:
             self.fairy_sw["/SwitchableOutput/fairy_christmas/Status"] = STATUS_DISABLED
         self.sw["/GenericInput/status/Value"] = 5  # Offline
         self.sw["/GenericInput/burner/Value"] = 0
-        self.sw["/GenericInput/error/Value"] = 0
-        self.sw["/GenericInput/error/Status"] = 0
-        self.sw["/Alarms/HeaterError"] = 0
 
         self.temp_room["/Connected"] = 0
         self.temp_room["/Temperature"] = None
@@ -334,8 +516,13 @@ class TrumaDbusDriver:
         self.temp_water["/Connected"] = 0
         self.temp_water["/Temperature"] = None
         self.temp_water["/Status"] = 1
+        # Do not leave stale alerts while the bridge is asleep or disconnected.
+        # Tolerate a few missed polls before clearing.
+        if self.offline_count >= 5:
+            self.notifications.clear()
 
     def _apply_status(self, st):
+        self.offline_count = 0
         if self.online is not True:
             LOG.info("Bridge at %s online (fw=%s, demo=%s)", BRIDGE_URL, st.get("fw", "?"), st.get("demo_mode", False))
             self.online = True
@@ -350,7 +537,7 @@ class TrumaDbusDriver:
 
         self.sw["/Connected"] = 1
         self.sw["/FirmwareVersion"] = str(st.get("fw", ""))
-        self.sw["/CustomName"] = "Truma Combi (DEMO)" if demo else "Truma Combi"
+        self.sw["/CustomName"] = "Truma"
 
         tgt_room = int(st.get("target_room_c", 0))
         saved_room = int(st.get("last_room_target_c", self.last_room_target))
@@ -402,7 +589,7 @@ class TrumaDbusDriver:
         if not (lin_ok or demo):
             st_idx = 5  # Offline
         elif err:
-            st_idx = 4  # Error
+            st_idx = 10 if demo else 4  # Error
         elif demo:
             if is_heating:
                 st_idx = 7  # Demo: Heating
@@ -434,10 +621,8 @@ class TrumaDbusDriver:
         self.sw["/GenericInput/status/Value"] = st_idx
         self.sw["/GenericInput/status/Status"] = 1 if err else 0
         self.sw["/GenericInput/burner/Value"] = burner_idx
-        self.sw["/GenericInput/error/Value"] = 1 if err else 0
-        self.sw["/GenericInput/error/Status"] = 1 if err else 0
         self.sw["/State"] = 0x103 if err else 0x100
-        self.sw["/Alarms/HeaterError"] = 2 if err else 0
+        self.notifications.sync(st)
 
         if self.fairy_sw is not None:
             self.fairy_sw["/Connected"] = 1
@@ -495,7 +680,10 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     LOG.info("truma-victron-dbus started (bridge=%s, poll=%dms)", BRIDGE_URL, POLL_MS)
-    loop.run()
+    try:
+        loop.run()
+    finally:
+        driver.notifications.clear()
 
 
 if __name__ == "__main__":

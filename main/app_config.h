@@ -24,6 +24,10 @@ typedef struct {
     bool clock_sync_enable;          /* sync CP Plus clock when ESP time is valid */
     uint8_t gx_mode;                 /* gx_mode_t, default GX_MODE_SHELLY */
     bool demo_mode;                  /* simulate live Truma without LIN, default false */
+    float freeze_risk_c;             /* default 5 C */
+    float freezing_c;                /* default 0 C */
+    bool heater_diesel;              /* false = Combi / Combi E */
+    uint32_t notify_mask;            /* enabled notification bits */
     char tz_posix[64];               /* POSIX TZ string */
     char wifi_ssid[33];              /* WiFi STA SSID (used when BRIDGE_NET_WIFI) */
     char wifi_pass[65];              /* WiFi STA password */

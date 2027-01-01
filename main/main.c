@@ -23,6 +23,7 @@
 #include "event_log.h"
 #include "app_config.h"
 #include "storage_sleep.h"
+#include "notifications.h"
 #include "net_mgr.h"
 #include "truma_lin.h"
 #include "shelly_rpc.h"
@@ -232,6 +233,7 @@ void app_main(void)
     storage_sleep_boot_init();
     board_hw_init();
     app_config_init();
+    notifications_init();
 
     event_log_add("SYS", "Truma-Victron Bridge starting (%s)", board_hw_name());
 
@@ -254,6 +256,7 @@ void app_main(void)
 #endif
 
     xTaskCreate(status_and_clock_task, "status_clk", 3072, NULL, 2, NULL);
+    notifications_start();
     storage_sleep_start();
     ESP_LOGI(TAG, "Bridge startup complete.");
 }

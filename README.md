@@ -1,19 +1,17 @@
 # Truma Combi to Victron GX Bridge
 
-ESP32-S3 firmware that connects a Truma Combi heater, through its CP Plus panel, to a stock Victron GX device. The bridge acts as a Truma iNet Box on the CP Plus LIN bus and as a Shelly device on the GX. Plug it into a GX USB port to control and monitor the heater from the GX. Nothing is installed on the GX.
+ESP32-S3 firmware that connects a Truma Combi heater, through its CP Plus panel, to a stock Victron GX device. The bridge acts as a Truma iNet Box on the CP Plus LIN bus and as a Shelly device on the GX. Plug it into a GX USB port to control and monitor the heater from the GX. Nothing is installed on the GX in the default Shelly mode.
 
 Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) and [danielfett/inetbox.py](https://github.com/danielfett/inetbox.py) (GPL-3.0) for documenting the CP Plus LIN protocol, and to [8none1/idealLED](https://github.com/8none1/idealLED) (MIT) for documenting the iDeal LED Bluetooth protocol.
 
 ## Features
 
 - GX Switch pane: room heat, room setpoint, water (Eco, Hot, Boost), fan, vent, and energy source (gas, mix, electric)
-- Read-only status switches: error, heating, at temperature, idle, on gas, on electric
 - Room and water temperature sensors (Venus OS v3.90 or newer)
+- Notifications with translated Truma warning and fault codes
 - CP Plus clock sync, 12-hour or 24-hour
-- Web UI, diagnostics page and OTA updates
-- Optional native Venus OS D-Bus driver (stepped Heat/Water switches, Power dropdown, native Room Setpoint, read-only status indicators)
-- Storage sleep while the CP Plus is off
-- Optional native Venus OS D-Bus driver (stepped Heat/Water switches, Power dropdown, native Room Setpoint, read-only status indicators, RGB Fairy Lights)
+- Web UI for all settings, diagnostics page and OTA updates
+- Optional native Venus OS D-Bus driver (stepped switches, Power dropdown, native Room Setpoint, read-only status)
 - Storage sleep while the CP Plus is off
 - Demo mode to simulate a live heater without LIN
 - iDeal LED Bluetooth fairy lights (on/off, color, brightness, Christmas mode)
@@ -35,6 +33,9 @@ Thanks to [mc0110/inetbox2mqtt](https://github.com/mc0110/inetbox2mqtt) (MIT) an
 <img src="docs/images/gx-truma-temperatures.png" width="720" alt="GX temperature levels showing the Truma Room and Truma Water sensors">
 
 *GX temperature levels: **Truma Room** and **Truma Water**.*
+
+<!-- D-Bus GX screenshot: placeholder for a new screenshot -->
+*D-Bus GX screenshot: to be added.*
 
 ## Parts
 
@@ -131,7 +132,19 @@ To remove it:
 wget -qO- http://172.26.26.1/gx/uninstall.sh | sh
 ```
 
-The web UI shows both commands with copy buttons when D-Bus mode is selected. Because Venus OS's switch API is still evolving in the v3.90 betas, a future Venus update could require a driver update; switching back to Shelly mode always works without touching the GX.
+The web UI shows both commands with copy buttons when D-Bus mode is selected. When switching back to Shelly mode, uninstall the D-Bus driver to avoid duplicate controls. Because the Venus OS v3.90 switch API is still evolving, a future Venus update may require a driver update.
+
+D-Bus controls appear in these groups, in the order Venus OS shows them (alphabetical):
+
+| Group | Controls |
+|---|---|
+| **Fairy Lights** (separate device) | Fairy Lights (on/off, RGB color wheel, brightness), Preset: Christmas |
+| **Truma Heat** | Heat (Off / Eco / High), Room Setpoint, Vent |
+| **Truma Power** | Power Source, Running Burner |
+| **Truma Status** | Heater Status |
+| **Truma Water** | Water (Off / Eco / Hot / Boost) |
+
+Room heat turns off only when explicitly switched off; the last setpoint is remembered and restored when heat is turned back on. Run the install command again after a firmware update to update the driver already installed on the GX.
 
 ## Web UI
 
@@ -145,11 +158,25 @@ ssh -L 8080:172.26.26.1:80 root@<gx-ip>
 
 and open `http://localhost:8080/`.
 
-- Live status and heater controls
-- Temperature unit: °C (default) or °F
-- Clock format: 24-hour (default) or 12-hour
-- GX mode (Shelly / D-Bus), storage sleep, demo mode, timezone, clock sync, OTA and reboot
-- Diagnostics: `http://172.26.26.1/diag`
+All bridge settings are saved from the web UI; no manual HTTP requests are needed. This includes GX mode, storage sleep, Demo mode, temperature unit (°C or °F), clock format, timezone, clock sync, power settings, fairy lights pairing, and notification settings. The UI groups controls into Truma Heat, Truma Water, Truma Power, Truma Status and Fairy Lights.
+
+Diagnostics: `http://172.26.26.1/diag`
+
+## Notifications
+
+Both modes show active notifications and a recent-events history in the bridge web UI. In D-Bus mode they also appear in the GX Notifications panel; in Shelly mode only the bridge web UI shows these text notifications.
+
+| Level | Notifications |
+|---|---|
+| Info | **Water hot** (water reaches its temperature after being turned on), **Room at setpoint** (room reaches the setpoint after heat is turned on), **Heater link restored** (after a real LIN dropout; routine storage-sleep wakes are ignored) |
+| Warning | Truma **W** warning codes, **Freeze risk** (room or water below 5 °C / 41 °F by default while its heat is off), **Heater link lost** (CP Plus stops answering and the bridge is not in storage sleep) |
+| Alarm | Truma **E** fault codes, **Freezing** (room below 0 °C / 32 °F by default, whether heat is on or off) |
+
+Both freeze thresholds are editable in the web UI in the selected unit, and each notification type can be enabled or disabled. Truma codes are translated using the [Truma CP plus operating instructions](https://www.truma.com/download/cp-plus-operating-instructions-3/?wpdmdl=51132) (34020-01385, 11/2022); choose Combi / Combi E or Combi D / Combi D E in the web UI. Unknown codes are shown with their W or E code. Info notifications clear after two minutes or when the corresponding heat is turned off.
+
+## Demo mode
+
+Enable **Demo mode** under **Settings & Clock** and save. The bridge simulates a live Truma without LIN, shows **DEMO**, and suppresses storage sleep. It is off by default. In Demo mode, **Simulate error** can test a Truma warning or fault, freeze risk, freezing, or a lost heater link; turn the toggle off to clear the simulated condition.
 
 On USB, control requests are accepted only from `172.26.26.0/24`.
 
@@ -157,11 +184,11 @@ On USB, control requests are accepted only from `172.26.26.0/24`.
 
 Enabled by default. After 10 minutes with the LIN bus silent, the bridge deep-sleeps. It wakes when LIN becomes active, or every 15 minutes for a 30-second check. While asleep it is offline on the GX.
 
-Toggle it in the web UI under **Settings & Clock** (or via `POST /api/config` with `{"sleep_enabled": false}`). Demo mode suppresses storage sleep while enabled. State is shown on `/diag`.
+Toggle it in the web UI under **Settings & Clock** and click **Save Settings**. Demo mode suppresses storage sleep while enabled. State is shown on `/diag`.
 
 ## Fairy lights
 
-This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The GX shows **Fairy Lights**, **Fairy Lights Christmas** and **Fairy Lights Color**. The `master` branch does not include this. In D-Bus mode, the lights are a separate **Fairy Lights** device and group, with an RGB color wheel and a **Christmas** toggle.
+This branch controls [iDeal LED Bluetooth string lights](https://www.amazon.com/dp/B0C6J5LKMJ). The GX shows **Fairy Lights**, **Fairy Lights Christmas** and **Fairy Lights Color**. The `master` branch does not include this. In D-Bus mode, the lights are a separate **Fairy Lights** device and group, with an RGB color wheel and a **Preset: Christmas** toggle.
 
 The bridge finds the lights by Bluetooth name (ISP-, IDL- or ULK-). To pick one set, enter its MAC or name in the web UI. Leave that blank to use the first match.
 
